@@ -4,9 +4,9 @@ import { MAX_GEMINI_KEYS } from '../lib/limits';
 
 interface KeyInfo {
   id: string; label: string; projectId: string; masked: string; status: 'active' | 'off' | 'rejected'; inUse: boolean;
-  restUntil: number; lastUsedAt: number; totalCalls: number; okCalls: number; limitedCalls: number; failedCalls: number; lastError: string | null;
+  restUntil: number; quotaUntil: number; quotaKind: string; lastUsedAt: number; totalCalls: number; okCalls: number; limitedCalls: number; failedCalls: number; lastError: string | null;
 }
-interface Pause { model: string; quotaKind: string; until: number; retrying: boolean; keyLabel: string | null }
+interface Pause { model: string; quotaKind: string; until: number; projectId: string; projectLabel: string }
 interface KeyList { keys: KeyInfo[]; pauses: Pause[]; gapMs: number }
 
 const EMPTY = { label: '', projectId: '', key: '' };
@@ -16,6 +16,7 @@ const quiet = 'rounded-lg border border-white/10 px-3 py-2 text-xs font-semibold
 function statusOf(item: KeyInfo): [string, string] {
   if (item.status === 'rejected') return ['Rejected by Google', 'text-rose-300'];
   if (item.status === 'off') return ['Off', 'text-slate-400'];
+  if (item.quotaUntil > Date.now()) return [item.quotaKind === 'daily' ? 'Daily quota cooldown' : 'Quota cooldown', 'text-amber-300'];
   if (item.restUntil) return ['Resting after errors', 'text-amber-300'];
   return item.inUse ? ['In use', 'text-emerald-300'] : ['Backup', 'text-sky-300'];
 }
@@ -97,22 +98,16 @@ export default function KeysPanel() {
         {list && <span className="text-xs text-slate-400">{keys.length} of {MAX_GEMINI_KEYS}</span>}
       </div>
       <p className="mt-2 text-sm leading-6 text-slate-400">Keys are encrypted on the server and never shown again. The first project in the list does the work. If Google rejects its key, or keeps failing, the next one takes over by itself.</p>
-      <p className="mt-2 text-xs leading-5 text-slate-500">When a quota is used up, work pauses and continues from the same place after the reset. It does not move to another project’s quota.{list && ` Requests are ${list.gapMs / 1000} seconds apart.`}</p>
+      <p className="mt-2 text-xs leading-5 text-slate-500">When a project reaches its quota, Abekyo cools down every key in that project and automatically tries the next available project. Keys from the same Google project share one quota; separate projects have separate cooldowns. Requests are paced {list ? `${list.gapMs / 1000} seconds apart per project.` : 'per project.'}</p>
 
       {error && <p role="alert" className="mt-4 rounded-xl border border-rose-400/20 bg-rose-400/[0.06] p-3 text-sm text-rose-200">{error}</p>}
       {message && <p role="status" className="mt-4 rounded-xl border border-emerald-400/20 bg-emerald-400/[0.05] p-3 text-sm text-emerald-200">{message}</p>}
       {!list && !error && <p role="status" className="mt-5 text-sm text-slate-400">Loading…</p>}
 
       {list?.pauses.map(item => (
-        <div key={item.model} className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[0.05] p-4 text-xs leading-5 text-amber-100">
-          <p>{PAUSE_NAMES[item.quotaKind] ?? 'Limit'} reached for {item.model}. Ready again {new Date(item.until).toLocaleString()}.</p>
-          {item.retrying ? <p className="mt-1">The next voiceover will try “{item.keyLabel}” again.</p> : item.keyLabel && (
-            <div className="mt-2 flex flex-wrap items-center gap-3">
-              <button type="button" disabled={busy} className={quiet}
-                onClick={() => void run(() => apiJson('/api/gemini-keys/retry', 'POST', { model: item.model }))}>Try again now</button>
-              <span className="text-slate-400">Useful if you just turned on billing for “{item.keyLabel}”.</span>
-            </div>
-          )}
+        <div key={item.model + ':' + item.projectId} className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[0.05] p-4 text-xs leading-5 text-amber-100">
+          <p>{PAUSE_NAMES[item.quotaKind] ?? 'Limit'} reached for {item.model} in project “{item.projectLabel}”.</p>
+          <p className="mt-1 text-amber-100/75">This project's keys are resting until {new Date(item.until).toLocaleString()}. Other available projects can continue generating voiceover.</p>
         </div>
       ))}
 
@@ -126,6 +121,7 @@ export default function KeysPanel() {
                 <span className={'text-xs ' + color}>{status}</span>
               </div>
               <p className="mt-1 break-all font-mono text-xs text-slate-400">{item.masked}{item.projectId && ` · ${item.projectId}`}</p>
+              {item.quotaUntil > Date.now() && <p className="mt-1 text-[11px] text-amber-200">Project quota resets {new Date(item.quotaUntil).toLocaleString()}</p>}
               <p className="mt-2 text-xs text-slate-500">
                 {item.totalCalls} requests · {item.okCalls} successful{item.limitedCalls > 0 && ` · ${item.limitedCalls} over a limit`}{item.failedCalls > 0 && ` · ${item.failedCalls} failed`}
               </p>
