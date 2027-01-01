@@ -157,8 +157,7 @@ describe('keys in the Worker', () => {
   it('replaces a rejected key at once, without waiting', async () => {
     await add('a'); await add('b');
     google({ a: [400, { message: 'API key not valid. Please pass a valid API key.' }] });
-    expect(await ask()).toMatchObject({ code: 'KEY_SWITCHED', used: 'a', retry: 0 });
-    expect(await ask(false)).toMatchObject({ code: 'OK', used: 'b' });
+    expect(await ask()).toMatchObject({ code: 'OK', used: 'a,b' });
     expect((await list()).keys.map((item: any) => item.status)).toEqual(['rejected', 'active']);
     google({ b: [401, { message: 'Invalid credentials' }] });
     expect(await ask()).toMatchObject({ code: 'INVALID_KEY', used: 'b' });
@@ -168,23 +167,20 @@ describe('keys in the Worker', () => {
     expect(await ask()).toMatchObject({ code: 'OK', used: 'fresh' });
   });
 
-  it('retries a server error once with the same key, then uses a backup', async () => {
+  it('fails over to another project after a server error', async () => {
     await add('a'); await add('b');
     google({ a: [503, { message: 'Overloaded' }] });
-    expect(await ask()).toMatchObject({ code: 'SERVER_ERROR', used: 'a' });
-    expect(await ask()).toMatchObject({ code: 'SERVER_ERROR', used: 'a' });
-    expect(await ask()).toMatchObject({ code: 'OK', used: 'b' });
-    await studio.db.prepare('UPDATE gemini_keys SET rest_until = 0').run();
+    expect(await ask()).toMatchObject({ code: 'OK', used: 'a,b' });
     google({});
     expect(await ask()).toMatchObject({ code: 'OK', used: 'a' });
   });
 
-  it('stops after two server errors when there is no backup, but is not locked', async () => {
+  it('returns a retryable slot when a single project has no backup', async () => {
     await add('a');
     google({ a: [500, { message: 'Internal' }] });
-    expect((await ask()).code).toBe('SERVER_ERROR');
-    expect((await ask()).code).toBe('SERVER_DOWN');
+    expect(await ask()).toMatchObject({ code: 'SPACING', used: 'a' });
     google({});
+    await freeSlot();
     expect(await ask()).toMatchObject({ code: 'OK', used: 'a' });
   });
 
@@ -217,7 +213,7 @@ describe('keys in the Worker', () => {
     expect(first.retry).toBeGreaterThan(20_000);
     expect((await list()).pauses).toHaveLength(2);
     google({});
-    expect(await ask()).toMatchObject({ code: 'DAILY_QUOTA', used: '' });
+    expect(await ask()).toMatchObject({ code: 'RATE_LIMITED', used: '' });
   });
 
 
