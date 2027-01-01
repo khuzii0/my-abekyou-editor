@@ -2,9 +2,10 @@ import { MAX_SETTING_LENGTH, SETTING_NAMES } from '../src/lib/limits';
 import {
   deletePassword, getSession, isSignedIn, requireSameOrigin, savePassword, signIn, signInWithPassword, signOut,
 } from './auth';
-import { deleteKey, forgetTake, getKey, saveKey, speak } from './gemini';
+import { forgetTake, speak } from './gemini';
 import { deleteHistory, finishHistory, getAudio, getHistory, listHistory, putPart, startHistory } from './history';
 import { HttpError, json, readJson, UUID } from './http';
+import { addKey, editKey, listKeys, orderKeys, removeKey, retryPaused } from './keys/store';
 
 async function getSettings(env: Env): Promise<Response> {
   const rows = await env.DB.prepare('SELECT name, value FROM settings').all<{ name: string; value: string }>();
@@ -36,9 +37,10 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     case 'PUT /api/password': return savePassword(request, env);
     case 'DELETE /api/password': return deletePassword(request, env);
     case 'GET /api/settings': return getSettings(env);
-    case 'GET /api/gemini-key': return getKey(env);
-    case 'PUT /api/gemini-key': return saveKey(request, env);
-    case 'DELETE /api/gemini-key': return deleteKey(env);
+    case 'GET /api/gemini-keys': return listKeys(env);
+    case 'POST /api/gemini-keys': return addKey(request, env);
+    case 'PUT /api/gemini-keys/order': return orderKeys(request, env);
+    case 'POST /api/gemini-keys/retry': return retryPaused(request, env);
     case 'POST /api/speech': return speak(request, env, ctx);
     case 'GET /api/history': return listHistory(env);
     case 'POST /api/history': return startHistory(request, env);
@@ -46,6 +48,12 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
 
   const setting = /^\/api\/settings\/([a-z]+)$/.exec(path);
   if (setting && method === 'PUT' && SETTING_NAMES.some(name => name === setting[1])) return putSetting(setting[1], request, env);
+
+  const key = /^\/api\/gemini-keys\/([0-9a-f-]{36})$/.exec(path);
+  if (key && UUID.test(key[1])) {
+    if (method === 'PATCH') return editKey(key[1], request, env);
+    if (method === 'DELETE') return removeKey(key[1], env);
+  }
 
   const item = /^\/api\/history\/([0-9a-f-]{36})(?:\/(finish|parts\/(\d{1,3})))?$/.exec(path);
   if (item && UUID.test(item[1])) {

@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { generateKeyPairSync, createSign, randomBytes } from 'node:crypto';
-import { mkdtempSync, readFileSync } from 'node:fs';
+import { mkdtempSync, readdirSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { convertV4MiniflareOptions, Miniflare, Response as MfResponse } from 'miniflare';
@@ -45,7 +45,7 @@ export async function startStudio(options: { clientId?: string } = {}) {
     name: 'studio', modules: true, script: readFileSync(path.join(out, 'index.js'), 'utf8'),
     compatibilityDate: '2026-12-01', compatibilityFlags: ['nodejs_compat'],
     d1Databases: ['DB'], kvNamespaces: ['AUDIO'],
-    bindings: { VAULT_KEY: randomBytes(32).toString('base64'), OWNER_EMAIL: OWNER, GOOGLE_CLIENT_ID: options.clientId ?? CLIENT_ID },
+    bindings: { VAULT_KEY: randomBytes(32).toString('base64'), OWNER_EMAIL: OWNER, GOOGLE_CLIENT_ID: options.clientId ?? CLIENT_ID, GEMINI_INTERVAL_MS: '20500' },
     async outboundService(request: any) {
       if (request.url.startsWith('https://www.googleapis.com/oauth2/v3/certs')) {
         return MfResponse.json({ keys: [{ ...publicKey.export({ format: 'jwk' }), kid: 'test' }] }) as any;
@@ -57,7 +57,7 @@ export async function startStudio(options: { clientId?: string } = {}) {
     },
   } as any));
   const db = await mf.getD1Database('DB');
-  const sql = ['0001_init.sql', '0002_password_login.sql']
+  const sql = readdirSync(path.join(root, 'migrations')).sort()
     .map(file => readFileSync(path.join(root, 'migrations', file), 'utf8')).join('\n').replace(/--.*$/gm, '');
   for (const statement of sql.split(';')) if (statement.trim()) await db.prepare(statement).run();
 

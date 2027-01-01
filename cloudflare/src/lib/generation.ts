@@ -71,9 +71,13 @@ function setPending(name: string, takeId: string | null): void {
 }
 
 /**
- * Waits for the next slot and retries short problems. Google may count a
- * request that failed halfway, so those are repeated only once.
+ * How often each short problem may be repeated. Google may count a request that
+ * failed halfway, so those are kept few. SERVER_ERROR gets two: one with the
+ * same key and one with a backup, if the server says there is one.
  */
+const REPEATS: Record<string, number> = { RATE_LIMITED: 3, OFFLINE: 3, SERVER_ERROR: 2, TRANSIENT: 1 };
+
+/** Waits for the next slot and repeats short problems. */
 export async function requestSpeech(request: SpeechRequest, onWait: (message: string) => void = () => {}, name = '') {
   let attempts = 0;
   let problems = 0;
@@ -96,12 +100,16 @@ export async function requestSpeech(request: SpeechRequest, onWait: (message: st
       }
       attempts++;
       retry = true;
-      const allowed = error.code === 'TRANSIENT' || error.status === 500 ? 1 : 3;
-      const temporary = ['RATE_LIMITED', 'TRANSIENT', 'OFFLINE'].includes(error.code) || error.status === 500;
-      if (!temporary || ++problems > allowed || pause > MAX_AUTOMATIC_WAIT_MS) {
+      // The rejected key is switched off by now, so this cannot go round in circles.
+      if (error.code === 'KEY_SWITCHED') {
+        onWait(error.message);
+        continue;
+      }
+      const allowed = REPEATS[error.code] ?? (error.status === 500 ? 1 : 0);
+      if (++problems > allowed || pause > MAX_AUTOMATIC_WAIT_MS) {
         if (error.code !== 'DAILY_QUOTA' && error.code !== 'RATE_LIMITED') throw error;
         const ready = new Date(Date.now() + pause).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
-        throw new ApiError(error.status, `${error.message} Try again after ${ready}.`, error.code, error.retryAfterMs);
+        throw new ApiError(error.status, `${error.message} Finished parts are kept. Try again after ${ready}.`, error.code, error.retryAfterMs);
       }
       onWait(`${error.message} Trying again in ${Math.ceil(pause / 1000)} s…`);
       await wait(pause);

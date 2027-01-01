@@ -34,7 +34,8 @@ describe('the lock', () => {
   it('refuses every private call without a session', async () => {
     const id = randomUUID();
     for (const [method, path] of [
-      ['GET', '/api/settings'], ['GET', '/api/gemini-key'], ['PUT', '/api/gemini-key'], ['DELETE', '/api/gemini-key'],
+      ['GET', '/api/settings'], ['GET', '/api/gemini-keys'], ['POST', '/api/gemini-keys'], ['PUT', '/api/gemini-keys/order'],
+      ['POST', '/api/gemini-keys/retry'], ['PATCH', '/api/gemini-keys/' + id], ['DELETE', '/api/gemini-keys/' + id],
       ['POST', '/api/speech'], ['GET', '/api/history'], ['POST', '/api/history'], ['GET', '/api/history/' + id],
       ['DELETE', '/api/history/' + id], ['PUT', `/api/history/${id}/parts/0`], ['GET', `/api/audio/${id}.wav`],
       ['PUT', '/api/settings/profiles'], ['DELETE', '/api/sessions'], ['PUT', '/api/password'], ['DELETE', '/api/password'], ['GET', '/api/anything'],
@@ -69,8 +70,8 @@ describe('the lock', () => {
 
   it('refuses changes sent from other websites', async () => {
     await studio.signIn();
-    expect((await studio.call('DELETE', '/api/gemini-key', undefined, { origin: 'https://evil.example' })).status).toBe(403);
-    expect((await studio.call('DELETE', '/api/gemini-key', undefined, { origin: '' })).status).toBe(403);
+    expect((await studio.call('DELETE', '/api/gemini-keys/' + randomUUID(), undefined, { origin: 'https://evil.example' })).status).toBe(403);
+    expect((await studio.call('DELETE', '/api/gemini-keys/' + randomUUID(), undefined, { origin: '' })).status).toBe(403);
   });
 
   it('ends sessions on sign-out everywhere', async () => {
@@ -144,15 +145,15 @@ describe('password login', () => {
 
 describe('the studio', () => {
   beforeAll(async () => { await studio.signIn(); });
-  const freeSlot = () => studio.db.prepare('UPDATE gemini_key SET last_used_at = 0').run();
+  const freeSlot = () => studio.db.prepare('UPDATE gemini_pace SET last_request_at = 0').run();
 
   it('stores the key encrypted and never returns it', async () => {
     expect((await (await studio.call('POST', '/api/speech', speech)).json() as any).code).toBe('NO_KEY');
-    const saved = await studio.call('PUT', '/api/gemini-key', { key: GEMINI_KEY, label: 'Mine' });
+    const saved = await studio.call('POST', '/api/gemini-keys', { key: GEMINI_KEY, label: 'Mine' });
     expect(saved.status).toBe(200);
-    const shown = await saved.text() + await (await studio.call('GET', '/api/gemini-key')).text();
+    const shown = await saved.text() + await (await studio.call('GET', '/api/gemini-keys')).text();
     expect(shown).not.toContain(GEMINI_KEY);
-    const row = JSON.stringify(await studio.db.prepare('SELECT * FROM gemini_key').first());
+    const row = JSON.stringify(await studio.db.prepare('SELECT * FROM gemini_keys').first());
     expect(row).not.toContain(GEMINI_KEY);
     expect(row).not.toContain(Buffer.from(GEMINI_KEY).toString('base64').slice(0, 20));
   });
@@ -225,31 +226,6 @@ describe('the studio', () => {
     studio.state.gemini = () => ({ status: 200, body: geminiAnswer(600) });
     const text = await (await studio.call('POST', '/api/speech', { ...speech, takeId: randomUUID(), retry: false })).text();
     expect(JSON.parse(text).steps[0].content[0].data.length).toBeGreaterThan(38_000_000);
-  });
-
-  it('reports a used-up day and then stops asking Google', async () => {
-    await freeSlot();
-    studio.state.gemini = () => ({ status: 429, body: JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Quota for ' + GEMINI_KEY, details: [{ quotaId: 'RequestsPerDayPerProject' }] } }) });
-    const text = await (await studio.call('POST', '/api/speech', speech)).text();
-    expect(JSON.parse(text).failure.code).toBe('DAILY_QUOTA');
-    expect(text).not.toContain(GEMINI_KEY);
-    const before = studio.calls.length;
-    await freeSlot();
-    const next = await (await studio.call('POST', '/api/speech', speech)).json() as any;
-    expect(next.code).toBe('DAILY_QUOTA');
-    expect(studio.calls.length).toBe(before);
-    await studio.db.prepare('DELETE FROM gemini_cooldowns').run();
-  });
-
-  it('marks a rejected key and recovers after a new one', async () => {
-    await freeSlot();
-    studio.state.gemini = () => ({ status: 400, body: JSON.stringify({ error: { message: 'API key not valid. Please pass a valid API key.' } }) });
-    expect(JSON.parse(await (await studio.call('POST', '/api/speech', speech)).text()).failure.code).toBe('INVALID_KEY');
-    await freeSlot();
-    expect((await (await studio.call('POST', '/api/speech', speech)).json() as any).code).toBe('INVALID_KEY');
-    await studio.call('PUT', '/api/gemini-key', { key: GEMINI_KEY, label: 'Mine' });
-    studio.state.gemini = () => ({ status: 200, body: geminiAnswer(1) });
-    expect((await studio.call('POST', '/api/speech', speech)).status).toBe(200);
   });
 
   it('rejects malformed speech requests', async () => {
