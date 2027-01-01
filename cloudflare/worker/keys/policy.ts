@@ -5,7 +5,7 @@ export interface Decision {
   code: 'RATE_LIMITED' | 'DAILY_QUOTA' | 'KEY_SWITCHED' | 'INVALID_KEY' | 'BILLING' | 'RESTRICTED' | 'SERVER_ERROR' | 'SERVER_DOWN' | 'REFUSED';
   message: string;
   retryAfterMs: number;
-  /** Pause this voice model for the whole app until the limit is over. */
+  /** Cool down this Google project and try another available project for the same voice model. */
   pause: 'minute' | 'daily' | 'unknown' | null;
   /** Stop using this key until its owner replaces it or turns it on again. */
   reject: boolean;
@@ -26,8 +26,8 @@ const SERVER_RETRY_MS = 15_000;
 const SERVER_REST_MS = 5 * 60_000;
 
 /**
- * A used-up quota pauses the app instead of moving on to another project:
- * Google's API terms, 2(d), do not allow getting around documented limits.
+ * A used-up project quota is recorded against the whole project. The caller
+ * then skips that project and tries another configured project, if available.
  */
 export function decide(failure: Failure, now: number, at: Situation): Decision {
   const plain = { pause: null, reject: false, strikes: 0, restMs: 0, retryAfterMs: 0 } as const;
