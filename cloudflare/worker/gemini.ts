@@ -1,7 +1,7 @@
 import { speechRequestFromDialogueTurns } from '../../lib/studio/gemini-voice';
 import { GEMINI_PREBUILT_VOICES, GEMINI_VOICE_MODELS, type GeminiVoiceModel } from '../../lib/studio/gemini-voice-constants';
 import { HttpError, json, readJson, UUID } from './http';
-import { readFailure, type Failure } from './keys/errors';
+import { readFailure } from './keys/errors';
 import { leaseKey, type Lease } from './keys/store';
 
 const ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
