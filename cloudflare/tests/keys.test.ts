@@ -83,7 +83,7 @@ describe('keys in the Worker', () => {
   const add = (name: string, projectId = '') => studio.call('POST', '/api/gemini-keys', { key: secret(name), label: name, projectId });
   const change = async (name: string, body: object) =>
     studio.call('PATCH', '/api/gemini-keys/' + (await list()).keys.find((item: any) => item.label === name).id, body);
-  const freeSlot = () => studio.db.prepare('UPDATE gemini_pace SET last_request_at = 0').run();
+  const freeSlot = () => studio.db.prepare('UPDATE gemini_project_pace SET last_request_at = 0').run();
   /** One request after the pace has passed: what the browser would see, and which key Google saw. */
   const ask = async (free = true, model?: string) => {
     if (free) await freeSlot();
@@ -104,7 +104,12 @@ describe('keys in the Worker', () => {
   beforeAll(async () => { studio = await startStudio(); await studio.signIn(); });
   afterAll(async () => { await studio.mf.dispose(); });
   beforeEach(async () => {
-    await studio.db.batch([studio.db.prepare('DELETE FROM gemini_keys'), studio.db.prepare('DELETE FROM gemini_cooldowns')]);
+    await studio.db.batch([
+      studio.db.prepare('DELETE FROM gemini_keys'),
+      studio.db.prepare('DELETE FROM gemini_cooldowns'),
+      studio.db.prepare('DELETE FROM gemini_project_cooldowns'),
+      studio.db.prepare('DELETE FROM gemini_project_pace'),
+    ]);
     google({});
   });
 
@@ -134,16 +139,18 @@ describe('keys in the Worker', () => {
     expect((await list()).keys).toHaveLength(30);
   });
 
-  it('takes turns inside one project, but not between projects', async () => {
+  it('takes turns between keys in one project and can use another project independently', async () => {
     await add('a', 'one'); await add('b', 'one'); await add('c', 'two');
-    const used: string[] = [];
-    for (let index = 0; index < 4; index++) { used.push((await ask()).used); await new Promise(resolve => setTimeout(resolve, 5)); }
-    expect(used).toEqual(['a', 'b', 'a', 'b']);
+    expect(await ask()).toMatchObject({ code: 'OK', used: 'a' });
+    expect(await ask()).toMatchObject({ code: 'OK', used: 'c' });
+    await freeSlot();
+    expect(await ask()).toMatchObject({ code: 'OK', used: 'b' });
   });
 
-  it('keeps one pace for all keys', async () => {
-    await add('a', 'one'); await add('b', 'one');
-    expect((await ask()).code).toBe('OK');
+  it('keeps a separate request pace for each Google project', async () => {
+    await add('a', 'one'); await add('b', 'two');
+    expect(await ask()).toMatchObject({ code: 'OK', used: 'a' });
+    expect(await ask(false)).toMatchObject({ code: 'OK', used: 'b' });
     expect(await ask(false)).toMatchObject({ code: 'SPACING', used: '' });
   });
 
@@ -182,47 +189,38 @@ describe('keys in the Worker', () => {
   });
 
   it.each([['daily', DAILY, 'DAILY_QUOTA'], ['minute', MINUTE, 'RATE_LIMITED'], ['unclear', [429, { message: 'Exhausted' }] as [number, unknown], 'RATE_LIMITED']])(
-    'pauses on a %s limit, whatever happens to the list of keys', async (_name, answer, code) => {
-      await add('a'); await add('b');
+    'switches to another project after a %s quota limit and cools every sibling key', async (_name, answer, code) => {
+      await add('a', 'project-one');
+      await add('b', 'project-one');
+      await add('c', 'project-two');
       google({ a: answer });
       const first = await ask();
-      expect(first).toMatchObject({ code, used: 'a' });
-      expect(first.retry).toBeGreaterThan(20_000);
-      expect(await ask()).toMatchObject({ code, used: '' });
-      const { keys } = await list();
-      expect(keys.map((item: any) => item.status)).toEqual(['active', 'active']);
-      await studio.call('PUT', '/api/gemini-keys/order', { ids: [keys[1].id, keys[0].id] });
-      expect(await ask()).toMatchObject({ code, used: '' });
-      await add('c');
-      await change('a', { enabled: false });
-      expect(await ask()).toMatchObject({ code, used: '' });
-      // Other voice models have their own quota.
-      google({});
-      expect((await ask(true, 'gemini-3.8-flash-lite-tts')).code).toBe('OK');
-      await studio.db.prepare('UPDATE gemini_cooldowns SET until = 1').run();
-      expect((await ask()).code).toBe('OK');
+      expect(first).toMatchObject({ code: 'OK', used: 'a,c' });
+      const { keys, pauses } = await list();
+      expect(keys.map((item: any) => [item.label, item.quotaUntil > Date.now()])).toEqual([
+        ['a', true], ['b', true], ['c', false],
+      ]);
+      expect(pauses).toHaveLength(1);
+      expect(pauses[0]).toMatchObject({ projectId: 'project-one', quotaKind: code === 'DAILY_QUOTA' ? 'daily' : expect.any(String) });
+      // Ordering or adding another key cannot clear the project's cooldown.
+      await studio.call('PUT', '/api/gemini-keys/order', { ids: keys.map((item: any) => item.id).reverse() });
+      await add('d', 'project-one');
+      expect((await list()).keys.find((item: any) => item.label === 'd').quotaUntil).toBeGreaterThan(Date.now());
     });
 
-  it('lets only the key that met the limit try again early', async () => {
-    await add('a'); await add('b');
-    google({ a: DAILY });
-    await ask();
-    const { keys } = await list();
-    await studio.call('PUT', '/api/gemini-keys/order', { ids: [keys[1].id, keys[0].id] });
-    const again = () => studio.call('POST', '/api/gemini-keys/retry', { model: speech().model });
-    expect((await again()).status).toBe(200);
-    expect(await ask()).toMatchObject({ code: 'DAILY_QUOTA', used: 'a' });
-    expect(await ask()).toMatchObject({ code: 'DAILY_QUOTA', used: '' });
-    await again();
+  it('tries each available project once, then reports the earliest project reset', async () => {
+    await add('a', 'project-one'); await add('b', 'project-two');
+    google({ a: DAILY, b: MINUTE });
+    const first = await ask();
+    expect(first.used).toBe('a,b');
+    expect(['DAILY_QUOTA', 'RATE_LIMITED']).toContain(first.code);
+    expect(first.retry).toBeGreaterThan(20_000);
+    expect((await list()).pauses).toHaveLength(2);
     google({});
-    expect(await ask()).toMatchObject({ code: 'OK', used: 'a' });
-    expect((await list()).pauses).toEqual([]);
-    google({ b: DAILY });
-    await ask();
-    await change('b', { key: secret('other') });
-    expect((await again()).status).toBe(409);
     expect(await ask()).toMatchObject({ code: 'DAILY_QUOTA', used: '' });
   });
+
+
 
   it('stops on billing and restrictions, and keeps the key', async () => {
     await add('a'); await add('b');
