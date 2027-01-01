@@ -5,7 +5,7 @@ import {
 import { forgetTake, speak } from './gemini';
 import { deleteHistory, finishHistory, getAudio, getHistory, listHistory, putPart, startHistory } from './history';
 import { HttpError, json, readJson, UUID } from './http';
-import { addKey, editKey, listKeys, orderKeys, removeKey, retryPaused } from './keys/store';
+import { addKey, editKey, listKeys, orderKeys, removeKey } from './keys/store';
 
 async function getSettings(env: Env): Promise<Response> {
   const rows = await env.DB.prepare('SELECT name, value FROM settings').all<{ name: string; value: string }>();
@@ -40,7 +40,6 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     case 'GET /api/gemini-keys': return listKeys(env);
     case 'POST /api/gemini-keys': return addKey(request, env);
     case 'PUT /api/gemini-keys/order': return orderKeys(request, env);
-    case 'POST /api/gemini-keys/retry': return retryPaused(request, env);
     case 'POST /api/speech': return speak(request, env, ctx);
     case 'GET /api/history': return listHistory(env);
     case 'POST /api/history': return startHistory(request, env);
