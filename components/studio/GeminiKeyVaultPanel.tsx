@@ -141,6 +141,10 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
         setEditingLabelId(null);
         setLabelDraft('');
       }
+      if (method === 'PATCH' && data.action === 'set-project') {
+        setEditingProjectIdId(null);
+        setProjectIdDraft('');
+      }
       setDeleteId(null);
       await load();
       setMessage(method === 'POST' ? 'Account key saved privately.' :
