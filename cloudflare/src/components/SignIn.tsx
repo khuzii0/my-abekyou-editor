@@ -49,7 +49,8 @@ export default function SignIn({ session, onSignedIn }: { session: SessionInfo; 
         {clientId ? (
           <>
             <p className="mb-6 mt-3 text-sm leading-6 text-slate-400">This is a private studio. Sign in with the owner’s Google account.</p>
-            <div ref={button} className="flex min-h-11 justify-center" />
+            {/* Google's frame is light; a dark color scheme here would paint a white box behind it. */}
+            <div ref={button} style={{ colorScheme: 'light' }} className="flex min-h-11 justify-center" />
             {busy && <p role="status" className="mt-4 text-xs text-slate-400">Signing in…</p>}
           </>
         ) : (
