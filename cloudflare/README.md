@@ -21,8 +21,7 @@ Set in Cloudflare under the Worker's **Settings > Variables and Secrets**. Never
 
 ```bash
 npm ci
-npm run check   # types, then tests with a fake Google and a fake Gemini
-npm run build
+npm run check   # types, build, then tests with a fake Google and a fake Gemini
 ```
 
 Cloudflare runs these and deploys on every push to the connected branch. New files in `migrations/` are not applied automatically: run `npx wrangler d1 migrations apply DB --remote`.

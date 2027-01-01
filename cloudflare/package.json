@@ -9,7 +9,7 @@
     "typecheck": "tsc -p tsconfig.json && tsc -p worker/tsconfig.json",
     "test": "vitest run",
     "build": "vite build",
-    "check": "npm run types && npm run typecheck && npm test"
+    "check": "npm run types && npm run typecheck && npm run build && npm test"
   },
   "dependencies": {
     "react": "^19.3.1",
