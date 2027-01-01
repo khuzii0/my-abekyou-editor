@@ -1,12 +1,12 @@
 import { parseVoiceoverScript } from '@/lib/studio/voiceover-script';
-import {
-  planVoiceoverChunks, type VoiceoverCharacterProfile, type VoiceoverPlannedChunk,
-} from '@/lib/studio/voiceover-chunk-planner';
 import type { VoiceoverHistoryRecord } from '@/lib/studio/voiceover-history-types';
 import { api, ApiError } from './api';
+import { joinSteady, measure, type Measurement } from './audio';
+import { findWarnings } from './checks';
 import { chunkId, dropChunks, loadChunk, saveChunk } from './chunk-store';
 import { saveToHistory } from './history';
-import { joinWavs, readGeminiAudio } from './wav';
+import { makePlan, spokenText, type Mode, type Plan, type PlannedChunk, type SteadyProfile } from './plan';
+import { joinWavs, readGeminiAudio, type Bytes } from './wav';
 
 export type Phase = 'preparing' | 'waiting' | 'generating' | 'assembling' | 'saving' | 'completed' | 'failed';
 export interface Progress {
@@ -19,7 +19,20 @@ export interface SpeechRequest {
 }
 export interface GenerationResult {
   url: string; durationSeconds: number; speechRequests: number; chunksReused: number;
-  historySaved: boolean; historyError: string;
+  historyId: string | null; historyError: string;
+  /** Classic mode: what the checks found, in words. */
+  notes: string[];
+  /** Steady mode only: the parts, to listen to and make again. */
+  session: SteadySession | null;
+}
+export interface SteadyPart {
+  chunk: PlannedChunk; id: string; text: string; words: number; speakers: string[];
+  wav: Bytes; measured: Measurement; previous: { wav: Bytes; measured: Measurement } | null;
+}
+export interface SteadySession { parts: SteadyPart[]; record: VoiceoverHistoryRecord; historyId: string | null }
+interface GenerationInput {
+  id: string; mode: Mode; script: string; profiles: SteadyProfile[]; selectedProfileName: string;
+  onProgress: (progress: Progress) => void;
 }
 
 const MAX_AUTOMATIC_WAIT_MS = 2 * 60 * 1000;
@@ -71,7 +84,7 @@ export async function requestSpeech(request: SpeechRequest, onWait: (message: st
   }
 }
 
-function toRequest(chunk: VoiceoverPlannedChunk): SpeechRequest {
+function toRequest(chunk: PlannedChunk): SpeechRequest {
   return {
     model: chunk.model,
     speakers: chunk.speakers.map(({ speaker, voice }) => ({ speaker, voice })),
@@ -79,38 +92,91 @@ function toRequest(chunk: VoiceoverPlannedChunk): SpeechRequest {
   };
 }
 
-export async function generateVoiceover(input: {
-  id: string; script: string; profiles: VoiceoverCharacterProfile[]; selectedProfileName: string;
-  onProgress: (progress: Progress) => void;
-}): Promise<GenerationResult> {
+function makeRecord(input: GenerationInput, plan: Plan, wordCount: number, counts: {
+  chunksReused: number; providerAttempts: number; audioBlocks: number;
+}): VoiceoverHistoryRecord {
+  return {
+    id: input.id, createdAt: new Date().toISOString(), script: input.script,
+    selectedProfileName: input.selectedProfileName,
+    voiceProfiles: input.profiles.map(({ id, name, model, voice, style, steadyStyle }) =>
+      ({ ...(id ? { id } : {}), name, model, voice, style, ...(steadyStyle ? { steadyStyle } : {}) })),
+    outputUrl: '', durationSeconds: 0, size: 0, wordCount,
+    speechRequests: plan.chunks.length, speechParts: plan.turnCount,
+    estimatedInputTokens: plan.totalEstimatedTokens, maxChunkEstimatedInputTokens: plan.maxChunkEstimatedTokens,
+    chunkPlan: plan.chunks.map(chunk => ({
+      index: chunk.index, speakers: chunk.speakers.map(item => item.speaker), model: chunk.model,
+      turns: chunk.turns.length, estimatedTokens: chunk.estimatedTokens, promptCharacters: chunk.promptCharacters,
+    })),
+    provider: 'gemini', ...counts,
+  };
+}
+
+/** Remembers which set of takes is already online, so reopening it adds no copy. */
+const SAVED_KEY = 'abekyo.voiceover.steady-saved.v1';
+const signature = (parts: SteadyPart[]) => chunkId(0, parts.map(part => [part.id, part.wav.length, part.measured.loudness]));
+function findSaved(key: string): string | null {
+  try {
+    const saved = JSON.parse(localStorage.getItem(SAVED_KEY) ?? 'null') as { key?: string; historyId?: string } | null;
+    return saved?.key === key ? saved.historyId ?? null : null;
+  } catch {
+    return null;
+  }
+}
+
+export function joinSession(session: SteadySession): { url: string; durationSeconds: number } {
+  const { blob, durationSeconds } = joinSteady(session.parts.map(part => ({ wav: part.wav, gapMs: part.chunk.gapMs })));
+  return { url: URL.createObjectURL(blob), durationSeconds };
+}
+/** Saves the current takes. A newer version takes the place of the older one. */
+export async function saveSession(session: SteadySession, onProgress: (fraction: number) => void = () => {}): Promise<string> {
+  const { blob, durationSeconds } = joinSteady(session.parts.map(part => ({ wav: part.wav, gapMs: part.chunk.gapMs })));
+  const id = session.historyId === null ? session.record.id : crypto.randomUUID();
+  const record = { ...session.record, id, createdAt: new Date().toISOString(), durationSeconds, size: blob.size };
+  await saveToHistory(record, blob, onProgress, session.historyId);
+  localStorage.setItem(SAVED_KEY, JSON.stringify({ key: await signature(session.parts), historyId: id }));
+  return id;
+}
+/** Asks Gemini for one part again and keeps the old take to go back to. */
+export async function redoPart(part: SteadyPart, onWait: (message: string) => void): Promise<SteadyPart> {
+  const { wav } = await requestSpeech(toRequest(part.chunk), onWait);
+  await saveChunk(part.id, wav);
+  return { ...part, wav, measured: measure(wav), previous: { wav: part.wav, measured: part.measured } };
+}
+export async function swapTake(part: SteadyPart): Promise<SteadyPart> {
+  if (!part.previous) return part;
+  await saveChunk(part.id, part.previous.wav);
+  return { ...part, ...part.previous, previous: { wav: part.wav, measured: part.measured } };
+}
+export const forgetSession = (session: SteadySession) => dropChunks(session.parts.map(part => part.id));
+
+export async function generateVoiceover(input: GenerationInput): Promise<GenerationResult> {
   const parsed = parseVoiceoverScript(input.script);
-  const plan = planVoiceoverChunks(parsed, input.profiles, input.selectedProfileName);
+  const plan = makePlan(input.mode, parsed, input.profiles, input.selectedProfileName);
   const total = plan.chunks.length;
   let completed = 0;
   const report = (status: Phase, currentChunkIndex: number, message: string) =>
     input.onProgress({ status, completedChunks: completed, chunkCount: total, currentChunkIndex, message });
+  const savingProgress = (fraction: number) => report('saving', total, `Saving to your online history… ${Math.round(fraction * 100)}%`);
 
   // Keep a phone's screen awake: browsers stop pages on a locked phone.
   const screen = await navigator.wakeLock?.request('screen').catch(() => null);
   try {
-    const wavs: Uint8Array<ArrayBuffer>[] = [];
+    const wavs: Bytes[] = [];
     const ids: string[] = [];
-    let chunksReused = 0;
-    let providerAttempts = 0;
-    let audioBlocks = 0;
+    const counts = { chunksReused: 0, providerAttempts: 0, audioBlocks: 0 };
     for (const chunk of plan.chunks) {
       const request = toRequest(chunk);
       const id = await chunkId(chunk.index, request);
       ids.push(id);
       const saved = await loadChunk(id);
       if (saved) {
-        chunksReused++;
+        counts.chunksReused++;
         wavs.push(saved);
       } else {
         report('generating', chunk.index, `Gemini is generating audio chunk ${chunk.index} of ${total}…`);
         const result = await requestSpeech(request, message => report('waiting', chunk.index, message));
-        providerAttempts += result.attempts;
-        audioBlocks += result.blocks;
+        counts.providerAttempts += result.attempts;
+        counts.audioBlocks += result.blocks;
         wavs.push(result.wav);
         await saveChunk(id, result.wav);
       }
@@ -118,33 +184,43 @@ export async function generateVoiceover(input: {
       report('preparing', chunk.index, `Audio chunk ${chunk.index} of ${total} is ready.`);
     }
 
-    report('assembling', total, 'Joining the chunks into one WAV…');
-    const { blob, durationSeconds } = joinWavs(wavs);
-    const record: VoiceoverHistoryRecord = {
-      id: input.id, createdAt: new Date().toISOString(), script: input.script,
-      selectedProfileName: input.selectedProfileName,
-      voiceProfiles: input.profiles.map(({ id, name, model, voice, style }) => ({ ...(id ? { id } : {}), name, model, voice, style })),
-      outputUrl: '', durationSeconds, size: blob.size, wordCount: parsed.wordCount,
-      speechRequests: total, speechParts: plan.turnCount, audioBlocks,
-      estimatedInputTokens: plan.totalEstimatedTokens, maxChunkEstimatedInputTokens: plan.maxChunkEstimatedTokens,
-      providerAttempts, chunksReused,
-      chunkPlan: plan.chunks.map(chunk => ({
-        index: chunk.index, speakers: chunk.speakers.map(item => item.speaker), model: chunk.model,
-        turns: chunk.turns.length, estimatedTokens: chunk.estimatedTokens, promptCharacters: chunk.promptCharacters,
-      })),
-      provider: 'gemini',
-    };
+    report('assembling', total, 'Checking and joining the audio…');
+    const parts = plan.chunks.map((chunk, index): SteadyPart => {
+      const text = spokenText(chunk);
+      return {
+        chunk, id: ids[index], text, words: text.split(' ').filter(Boolean).length,
+        speakers: chunk.speakers.map(item => item.speaker), wav: wavs[index], measured: measure(wavs[index]), previous: null,
+      };
+    });
+    const record = makeRecord(input, plan, parsed.wordCount, counts);
+    const common = { speechRequests: total, chunksReused: counts.chunksReused };
     report('saving', total, 'Saving to your online history…');
     let historyError = '';
+
+    if (input.mode === 'steady') {
+      const session: SteadySession = { parts, record, historyId: null };
+      const joined = joinSession(session);
+      session.historyId = findSaved(await signature(parts));
+      try {
+        session.historyId ??= await saveSession(session, savingProgress);
+      } catch (error) {
+        historyError = error instanceof Error ? error.message : 'Unknown error.';
+      }
+      return { ...common, ...joined, historyId: session.historyId, historyError, notes: [], session };
+    }
+
+    const { blob, durationSeconds } = joinWavs(wavs);
     try {
-      await saveToHistory(record, blob, fraction => report('saving', total, `Saving to your online history… ${Math.round(fraction * 100)}%`));
+      await saveToHistory({ ...record, durationSeconds, size: blob.size }, blob, savingProgress);
       await dropChunks(ids);
     } catch (error) {
       historyError = error instanceof Error ? error.message : 'Unknown error.';
     }
+    const notes = findWarnings(parts).flatMap((warnings, index) =>
+      warnings.map(warning => (total > 1 ? `Chunk ${index + 1}: ` : '') + warning));
     return {
-      url: URL.createObjectURL(blob), durationSeconds, speechRequests: total, chunksReused,
-      historySaved: !historyError, historyError,
+      ...common, url: URL.createObjectURL(blob), durationSeconds,
+      historyId: historyError ? null : input.id, historyError, notes, session: null,
     };
   } finally {
     await screen?.release().catch(() => {});

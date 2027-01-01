@@ -6,6 +6,8 @@ export interface VoiceoverHistoryProfile {
   model: GeminiVoiceModel;
   voice: GeminiPrebuiltVoice;
   style: string;
+  /** Online app only: a few words used instead of `style` in Steady voice mode. */
+  steadyStyle?: string;
 }
 
 export interface VoiceoverHistoryChunk {

@@ -1,13 +1,13 @@
 /** Browser version of the desktop app's WAV joining (lib/studio/voiceover-production.ts). */
-interface Pcm {
+export interface Pcm {
   format: number; channels: number; sampleRate: number; bitsPerSample: number;
   blockAlign: number; byteRate: number; data: Uint8Array<ArrayBuffer>;
 }
-type Bytes = Uint8Array<ArrayBuffer>;
+export type Bytes = Uint8Array<ArrayBuffer>;
 
 const ascii = (bytes: Bytes, start: number) => String.fromCharCode(...bytes.subarray(start, start + 4));
 
-function parse(wav: Bytes): Pcm {
+export function parseWav(wav: Bytes): Pcm {
   if (wav.length < 44 || ascii(wav, 0) !== 'RIFF' || ascii(wav, 8) !== 'WAVE') throw new Error('Gemini returned an invalid WAV file.');
   const view = new DataView(wav.buffer, wav.byteOffset, wav.byteLength);
   const end = view.getUint32(4, true) + 8;
@@ -41,7 +41,7 @@ function parse(wav: Bytes): Pcm {
 }
 
 export function joinWavs(wavs: Bytes[]): { blob: Blob; durationSeconds: number } {
-  const parts = wavs.map(parse);
+  const parts = wavs.map(parseWav);
   const first = parts[0];
   if (!first) throw new Error('There is no audio to join.');
   for (const part of parts) {
@@ -50,7 +50,12 @@ export function joinWavs(wavs: Bytes[]): { blob: Blob; durationSeconds: number }
       throw new Error('Gemini returned audio parts in different formats.');
     }
   }
-  const length = parts.reduce((sum, part) => sum + part.data.length, 0);
+  return buildWav(first, parts.map(part => part.data));
+}
+
+/** Writes the header for audio data that is already in the given format. */
+export function buildWav(first: Omit<Pcm, 'data'>, data: Bytes[]): { blob: Blob; durationSeconds: number } {
+  const length = data.reduce((sum, part) => sum + part.length, 0);
   const header = new Uint8Array(44);
   const view = new DataView(header.buffer);
   const text = (at: number, value: string) => header.set([...value].map(char => char.charCodeAt(0)), at);
@@ -61,7 +66,7 @@ export function joinWavs(wavs: Bytes[]): { blob: Blob; durationSeconds: number }
   view.setUint16(32, first.blockAlign, true); view.setUint16(34, first.bitsPerSample, true);
   text(36, 'data'); view.setUint32(40, length, true);
   return {
-    blob: new Blob([header, ...parts.map(part => part.data)], { type: 'audio/wav' }),
+    blob: new Blob([header, ...data], { type: 'audio/wav' }),
     durationSeconds: length / first.byteRate,
   };
 }

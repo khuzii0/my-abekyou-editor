@@ -261,6 +261,19 @@ describe('the studio', () => {
     await studio.call('DELETE', '/api/history/' + id);
   });
 
+  it('swaps in a newer version without pushing out another recording', async () => {
+    const audio = wav(0.1);
+    const ids: string[] = [];
+    for (let index = 0; index < HISTORY_LIMIT; index++) ids.push(await save(audio, new Date(Date.UTC(2025, 0, 1, 0, index)).toISOString()));
+    const newer = randomUUID();
+    await studio.call('POST', '/api/history', { record: record(newer, new Date().toISOString()), size: audio.length });
+    await studio.call('PUT', `/api/history/${newer}/parts/0`, new Uint8Array(audio));
+    expect((await studio.call('POST', `/api/history/${newer}/finish?replaces=${ids[5]}`)).status).toBe(200);
+    const { records } = await (await studio.call('GET', '/api/history')).json() as any;
+    expect(records.map((item: any) => item.id).sort()).toEqual([newer, ...ids.filter(id => id !== ids[5])].sort());
+    for (const item of records) await studio.call('DELETE', '/api/history/' + item.id);
+  });
+
   it(`keeps the newest ${HISTORY_LIMIT} and deletes older audio`, async () => {
     const audio = wav(0.1);
     const ids: string[] = [];

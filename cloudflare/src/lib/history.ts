@@ -7,6 +7,8 @@ const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 /** Uploads a finished voiceover in small parts and adds it to the history. */
 export async function saveToHistory(
   record: VoiceoverHistoryRecord, audio: Blob, onProgress: (fraction: number) => void = () => {},
+  /** An older version of the same voiceover that this one replaces. */
+  replaces: string | null = null,
 ): Promise<void> {
   const started = await apiJson<{ parts: number; complete: boolean }>('/api/history', 'POST', { record, size: audio.size });
   if (started.complete) return;
@@ -24,5 +26,5 @@ export async function saveToHistory(
     }
     onProgress((part + 1) / started.parts);
   }
-  await apiJson(`/api/history/${record.id}/finish`, 'POST');
+  await apiJson(`/api/history/${record.id}/finish` + (replaces ? '?replaces=' + replaces : ''), 'POST');
 }

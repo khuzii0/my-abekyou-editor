@@ -96,10 +96,12 @@ export async function putPart(id: string, part: number, request: Request, env: E
 }
 
 /** Step 3: publish it to history and drop whatever is now past the limit. */
-export async function finishHistory(id: string, env: Env): Promise<Response> {
+export async function finishHistory(id: string, replaces: string | null, env: Env): Promise<Response> {
   const done = await env.DB.prepare(`UPDATE generations SET complete = 1 WHERE id = ?1
       AND parts = (SELECT COUNT(*) FROM generation_parts WHERE generation_id = ?1)`).bind(id).run();
   if (!done.meta.changes) throw new HttpError(409, 'Some audio parts are missing. Try saving again.');
+  // Remove the older version first, so it does not push out a different recording.
+  if (replaces && UUID.test(replaces) && replaces !== id) await deleteHistory(replaces, env);
   const extra = await env.DB.prepare('SELECT id, size, parts FROM generations WHERE complete = 1 ORDER BY created_at DESC LIMIT 2 OFFSET ?')
     .bind(HISTORY_LIMIT).all<GenerationRow>();
   for (const row of extra.results) await removeGeneration(env, row);

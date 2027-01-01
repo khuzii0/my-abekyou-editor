@@ -56,6 +56,9 @@ export class VoiceoverChunkPlanningError extends Error {
 
 const MAX_DIALOGUE_TURN_CHARACTERS = 3_000;
 
+/** Builds the style text sent with one dialogue turn. */
+export type VoiceoverStyleFormatter = (profileStyle: string, direction: string, soft: boolean) => string;
+
 function styleFor(profileStyle: string, direction: string, soft: boolean): string {
   return [
     profileStyle.trim(),
@@ -75,6 +78,7 @@ function buildDialogueTurns(
   parsed: ParsedVoiceoverScript,
   profiles: VoiceoverCharacterProfile[],
   selectedProfileName: string,
+  formatStyle: VoiceoverStyleFormatter,
 ): VoiceoverDialogueTurn[] {
   const profileMap = new Map<string, VoiceoverCharacterProfile>();
   for (const profile of profiles) {
@@ -141,7 +145,7 @@ function buildDialogueTurns(
     }
 
     const speakerKey = profile.name.trim().toLocaleLowerCase();
-    const style = styleFor(profile.style, segment.styleDirection ?? '', segment.delivery === 'soft');
+    const style = formatStyle(profile.style, segment.styleDirection ?? '', segment.delivery === 'soft');
     const segmentText = [pendingPause, segment.text.trim()].filter(Boolean).join(' ');
     pendingPause = '';
 
@@ -279,8 +283,9 @@ export function planVoiceoverChunks(
   parsed: ParsedVoiceoverScript,
   profiles: VoiceoverCharacterProfile[],
   selectedProfileName: string,
+  formatStyle: VoiceoverStyleFormatter = styleFor,
 ): VoiceoverChunkPlan {
-  const turns = buildDialogueTurns(parsed, profiles, selectedProfileName);
+  const turns = buildDialogueTurns(parsed, profiles, selectedProfileName, formatStyle);
   if (!turns.length) {
     throw new VoiceoverChunkPlanningError('NO_SPEECH', 'Add some spoken narration before generating a voiceover.');
   }

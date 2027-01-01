@@ -52,7 +52,7 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     const [, id, action, part] = item;
     if (!action && method === 'GET') return getHistory(id, env);
     if (!action && method === 'DELETE') return deleteHistory(id, env);
-    if (action === 'finish' && method === 'POST') return finishHistory(id, env);
+    if (action === 'finish' && method === 'POST') return finishHistory(id, new URL(request.url).searchParams.get('replaces'), env);
     if (part !== undefined && method === 'PUT') return putPart(id, Number(part), request, env);
   }
   const audio = /^\/api\/audio\/([0-9a-f-]{36})\.wav$/.exec(path);

@@ -4,10 +4,6 @@ import {
   type VoiceoverScriptSegment,
 } from '@/lib/studio/voiceover-script';
 import {
-  planVoiceoverChunks,
-  type VoiceoverCharacterProfile,
-} from '@/lib/studio/voiceover-chunk-planner';
-import {
   GEMINI_PREBUILT_VOICES,
   type GeminiPrebuiltVoice,
   type GeminiVoiceModel,
@@ -15,10 +11,12 @@ import {
 import type { VoiceoverHistoryRecord } from '@/lib/studio/voiceover-history-types';
 import { createClientId } from '@/lib/utils/client-id';
 import VoiceoverAudioPlayer from '../components/VoiceoverAudioPlayer';
+import SteadyParts from '../components/SteadyParts';
 import VoiceoverWorkspaceNav from '../components/VoiceoverWorkspaceNav';
 import { apiJson } from '../lib/api';
-import { generateVoiceover as runGeneration, requestSpeech, type Phase as VoiceoverProgressPhase, type Progress as VoiceoverProgress } from '../lib/generation';
+import { generateVoiceover as runGeneration, requestSpeech, type Phase as VoiceoverProgressPhase, type Progress as VoiceoverProgress, type SteadySession } from '../lib/generation';
 import { DEFAULT_NARRATOR } from '../lib/default-voice';
+import { estimateMinutes, makePlan, type Mode, type SteadyProfile } from '../lib/plan';
 import Link, { setLeaveGuard } from '../lib/router';
 import { DRAFT_KEY, LOCAL_KEYS, saveSetting } from '../lib/sync';
 import { joinWavs } from '../lib/wav';
@@ -32,6 +30,7 @@ interface VoiceProfile {
   model: GeminiModel;
   voice: GeminiVoice;
   style: string;
+  steadyStyle?: string;
 }
 
 type ProfileEditorMode = 'view' | 'edit' | 'new';
@@ -47,6 +46,7 @@ const PROGRESS_PHASE_LABELS: Record<VoiceoverProgressPhase, string> = {
 };
 
 const STORAGE_KEY = LOCAL_KEYS.profiles;
+const MODE_KEY = 'abekyo.voiceover.mode.v1';
 const SAMPLE_SCRIPT = `Somewhere along the way, we stopped asking what we actually wanted.
 
 [STYLE: more intimate, restrained]
@@ -82,7 +82,8 @@ function readProfiles(): VoiceProfile[] {
       !!item && typeof item === 'object' &&
       typeof item.id === 'string' && typeof item.name === 'string' &&
       (item.model === 'gemini-3.8-flash-tts' || item.model === 'gemini-3.8-flash-lite-tts') &&
-      VOICES.includes(item.voice) && typeof item.style === 'string',
+      VOICES.includes(item.voice) && typeof item.style === 'string' &&
+      (item.steadyStyle === undefined || typeof item.steadyStyle === 'string'),
     ).slice(0, 30);
     if (!valid.length) return [DEFAULT_NARRATOR];
 
@@ -146,6 +147,10 @@ export default function VoiceoverPage() {
   const [productionJobId, setProductionJobId] = useState<string | null>(null);
   const [productionHistoryId, setProductionHistoryId] = useState<string | null>(null);
   const [productionHistorySaved, setProductionHistorySaved] = useState<boolean | null>(null);
+  const [mode, setMode] = useState<Mode>(() => window.localStorage.getItem(MODE_KEY) === 'steady' ? 'steady' : 'classic');
+  const [steadyStyle, setSteadyStyle] = useState('');
+  const [notes, setNotes] = useState<string[]>([]);
+  const [session, setSession] = useState<SteadySession | null>(null);
   const savedProfilesRef = useRef<VoiceProfile[]>([DEFAULT_NARRATOR]);
   const historyLoadStartedRef = useRef(false);
   const generationInFlightRef = useRef(false);
@@ -168,6 +173,7 @@ export default function VoiceoverPage() {
       setModel(defaultProfile.model);
       setVoice(defaultProfile.voice);
       setStyle(defaultProfile.style);
+      setSteadyStyle(defaultProfile.steadyStyle ?? '');
       setProfileLoadError('');
     } catch (loadError) {
       // Keep a usable built-in voice if browser storage is unexpectedly unavailable.
@@ -197,13 +203,14 @@ export default function VoiceoverPage() {
   }, [script]);
 
   const selectedProfileName = profiles.find(profile => profile.id === activeProfileId)?.name || '';
-  const profilesForPlanning = useMemo<VoiceoverCharacterProfile[]>(
+  const profilesForPlanning = useMemo<SteadyProfile[]>(
     () => profiles.map(profile => ({
       id: profile.id,
       name: profile.name,
       model: profile.model,
       voice: profile.voice,
       style: profile.style,
+      ...(profile.steadyStyle ? { steadyStyle: profile.steadyStyle } : {}),
     })),
     [profiles],
   );
@@ -211,7 +218,7 @@ export default function VoiceoverPage() {
     if (!parsed.result || !profilesLoaded) return null;
     try {
       return {
-        plan: planVoiceoverChunks(parsed.result, profilesForPlanning, selectedProfileName),
+        plan: makePlan(mode, parsed.result, profilesForPlanning, selectedProfileName),
         error: '',
       };
     } catch (err) {
@@ -220,9 +227,10 @@ export default function VoiceoverPage() {
         error: err instanceof Error ? err.message : 'Could not optimize the voiceover chunks.',
       };
     }
-  }, [parsed.result, profilesForPlanning, selectedProfileName, profilesLoaded]);
+  }, [mode, parsed.result, profilesForPlanning, selectedProfileName, profilesLoaded]);
   const chunkPlan = requestPlanState?.plan ?? null;
   const characterValidationMessage = requestPlanState?.error ?? '';
+  const longestMinutes = Math.max(0, ...(chunkPlan?.chunks.map(estimateMinutes) ?? []));
 
   useEffect(() => {
     if (!profilesLoaded || historyLoadStartedRef.current) return;
@@ -237,6 +245,7 @@ export default function VoiceoverPage() {
           model: profile.model,
           voice: profile.voice,
           style: profile.style,
+          ...(profile.steadyStyle ? { steadyStyle: profile.steadyStyle } : {}),
         }));
         const availableProfiles = snapshots.length ? snapshots : savedProfilesRef.current;
         const selected = availableProfiles.find(profile =>
@@ -249,6 +258,7 @@ export default function VoiceoverPage() {
         setModel(selected.model);
         setVoice(selected.voice);
         setStyle(selected.style);
+        setSteadyStyle(selected.steadyStyle ?? '');
         setProductionUrl(record.outputUrl);
         setProductionDuration(record.durationSeconds);
         setProductionHistoryId(record.id);
@@ -280,6 +290,7 @@ export default function VoiceoverPage() {
     setModel(profile.model);
     setVoice(profile.voice);
     setStyle(profile.style);
+    setSteadyStyle(profile.steadyStyle ?? '');
     setProductionStatus('');
     setProductionError('');
   };
@@ -301,6 +312,7 @@ export default function VoiceoverPage() {
       model,
       voice,
       style: style.trim(),
+      ...(steadyStyle.trim() ? { steadyStyle: steadyStyle.trim() } : {}),
     };
     if (!nextProfile.id) {
       setError('Select a saved character before editing.');
@@ -339,6 +351,7 @@ export default function VoiceoverPage() {
     setModel('gemini-3.8-flash-tts');
     setVoice('Charon');
     setStyle('');
+    setSteadyStyle('');
     setSampleUrl('');
     setProductionError('');
     setProductionProgress(null);
@@ -397,6 +410,15 @@ export default function VoiceoverPage() {
     }
   };
 
+  const chooseMode = (next: Mode) => {
+    window.localStorage.setItem(MODE_KEY, next);
+    setMode(next);
+    setProductionJobId(null);
+    setProductionProgress(null);
+    setProductionStatus('');
+    setProductionError('');
+  };
+
   const generateVoiceover = async () => {
     if (generationInFlightRef.current || productionBusy || busy || !profilesLoaded) return;
     if (parsed.error || !parsed.result) {
@@ -421,6 +443,8 @@ export default function VoiceoverPage() {
     setProductionJobId(jobId);
     setProductionBusy(true);
     setProductionError('');
+    setNotes([]);
+    setSession(null);
     setProductionProgress({
       status: 'preparing',
       completedChunks: 0,
@@ -431,20 +455,23 @@ export default function VoiceoverPage() {
     setProductionStatus('Abekyo optimized the script into ' + chunkPlan.chunks.length + ' ordered Gemini request(s). Preparing audio…');
     try {
       const result = await runGeneration({
-        id: jobId, script, profiles: profilesForPlanning, selectedProfileName, onProgress: setProductionProgress,
+        id: jobId, mode, script, profiles: profilesForPlanning, selectedProfileName, onProgress: setProductionProgress,
       });
       setProductionProgress(null);
       setProductionUrl(result.url);
       setProductionDuration(result.durationSeconds);
-      setProductionHistoryId(result.historySaved ? jobId : null);
-      setProductionHistorySaved(result.historySaved);
-      setProductionJobId(result.historySaved ? null : jobId);
+      const saved = result.historyId !== null;
+      setProductionHistoryId(result.historyId);
+      setProductionHistorySaved(saved);
+      setProductionJobId(saved ? null : jobId);
+      setNotes(result.notes);
+      setSession(result.session);
       setProductionStatus(
         'Your voiceover is ready, made from ' + result.speechRequests + ' Gemini request(s).' +
         (result.chunksReused ? ' ' + result.chunksReused + ' finished chunk(s) were reused.' : '') +
-        (result.historySaved ? ' It is saved to History.' : ''),
+        (saved ? ' It is saved to History.' : ''),
       );
-      if (!result.historySaved) setProductionError('The audio is ready, but saving it online failed: ' + result.historyError);
+      if (!saved) setProductionError('The audio is ready, but saving it online failed: ' + result.historyError);
     } catch (err) {
       setProductionError(err instanceof Error ? err.message : 'Voiceover generation failed.');
       setProductionProgress(current => ({
@@ -569,22 +596,35 @@ export default function VoiceoverPage() {
               <span>{speechWords} spoken words · {segmentCount} timeline events</span>
             </div>
             <div className="mt-4 rounded-xl border border-violet-400/20 bg-violet-400/[0.045] p-4">
+              <fieldset disabled={productionBusy} className="mb-4 grid gap-2 sm:grid-cols-2">
+                <legend className="mb-2 text-xs font-medium text-slate-400">How to make the audio</legend>
+                {([['classic', 'Classic', 'Your original way. Fewest Gemini requests.'],
+                  ['steady', 'Steady voice', 'Keeps the voice more even. Uses more requests.']] as const).map(([value, title, text]) => (
+                  <label key={value} className={'flex cursor-pointer items-start gap-3 rounded-lg border p-3 focus-within:outline-2 focus-within:outline-indigo-300 ' +
+                    (mode === value ? 'border-violet-400/50 bg-violet-400/10' : 'border-white/10 hover:bg-white/[0.04]')}>
+                    <input type="radio" name="mode" value={value} checked={mode === value} onChange={() => chooseMode(value)} className="mt-0.5 accent-violet-400" />
+                    <span><span className="block text-sm font-semibold text-white">{title}</span><span className="block text-xs leading-5 text-slate-400">{text}</span></span>
+                  </label>
+                ))}
+              </fieldset>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <p className="text-sm font-semibold text-white">Generate the full script</p>
-                  <p className="mt-1 text-xs leading-5 text-slate-400">Automatically optimizes every dialogue boundary, keeps each request to one or two saved character voices, and preserves the script order.</p>
+                  <p className="mt-1 text-xs leading-5 text-slate-400">{mode === 'steady'
+                    ? 'Short parts that end at natural pauses, matched in volume. You can listen to each part and make it again.'
+                    : 'Automatically optimizes every dialogue boundary, keeps each request to one or two saved character voices, and preserves the script order.'}</p>
                 </div>
                 <button type="button" onClick={() => void generateVoiceover()}
                   disabled={productionBusy || busy || !profilesLoaded || profileMode !== 'view' || !speechWords || !!parsed.error || !chunkPlan || !!characterValidationMessage}
                   className="liquid-btn-primary px-4 py-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">
-                  {productionBusy ? 'Generating optimized voiceover…' : 'Generate optimized voiceover'}
+                  {productionBusy ? 'Generating voiceover…' : mode === 'steady' ? 'Generate steady voiceover' : 'Generate optimized voiceover'}
                 </button>
               </div>
               {chunkPlan && (
                 <div className="mt-3 rounded-lg border border-white/10 bg-black/10 px-3 py-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-200">
-                      Optimized minimum: {chunkPlan.chunks.length} Gemini request{chunkPlan.chunks.length === 1 ? '' : 's'}
+                      {mode === 'steady' ? 'Steady voice' : 'Optimized minimum'}: {chunkPlan.chunks.length} Gemini request{chunkPlan.chunks.length === 1 ? '' : 's'}
                     </span>
                     <span className="text-[11px] text-slate-400">
                       Largest chunk: ~{chunkPlan.maxChunkEstimatedTokens.toLocaleString()} / 7,000 estimated tokens
@@ -599,6 +639,11 @@ export default function VoiceoverPage() {
                     ))}
                   </div>
                 </div>
+              )}
+              {mode === 'classic' && longestMinutes > 9 && (
+                <p role="status" className="mt-3 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] p-3 text-xs leading-5 text-amber-200">
+                  One request holds about {Math.round(longestMinutes)} minutes of speech. Gemini can stop at about 11 minutes, so the end may be missing. Use Steady voice, or split the script.
+                </p>
               )}
               {characterValidationMessage && (
                 <p role="alert" className="mt-3 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] p-3 text-xs leading-5 text-amber-200">
@@ -695,6 +740,12 @@ export default function VoiceoverPage() {
 
               {productionStatus && <p role="status" className="mt-3 text-xs text-slate-300">{productionStatus}</p>}
               {productionError && <p role="alert" className="mt-3 rounded-lg border border-rose-400/20 bg-rose-400/[0.06] p-3 text-xs text-rose-200">{productionError}</p>}
+              {notes.length > 0 && (
+                <div role="status" className="mt-3 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] p-3 text-xs leading-5 text-amber-200">
+                  <p className="font-semibold">Listen before you use it</p>
+                  {notes.map(note => <p key={note}>{note}</p>)}
+                </div>
+              )}
               {productionUrl && <div className="mt-4 rounded-xl border border-emerald-400/20 bg-emerald-400/[0.05] p-3">
                 <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
                   <div>
@@ -706,10 +757,24 @@ export default function VoiceoverPage() {
                   {productionHistoryId && <Link href="/voiceover/history" className="text-xs font-semibold text-emerald-200 underline underline-offset-4">Open History</Link>}
                 </div>
                 <VoiceoverAudioPlayer src={productionUrl} />
-                {productionHistorySaved === false && (
+                {productionHistorySaved === false && !session && (
                   <p className="mt-2 text-xs text-amber-200">Press Generate optimized voiceover again to retry saving. It reuses the finished audio and does not call Gemini again.</p>
                 )}
               </div>}
+              {session && (
+                <SteadyParts session={session} disabled={productionBusy || busy} onBusy={setBusy}
+                  onChange={(next, result) => {
+                    URL.revokeObjectURL(productionUrl);
+                    setSession(next);
+                    setProductionUrl(result.url);
+                    setProductionDuration(result.durationSeconds);
+                    setProductionHistorySaved(result.saved);
+                    setProductionHistoryId(result.saved ? next.historyId : null);
+                    setProductionStatus('');
+                    setProductionError('');
+                  }}
+                  onStartOver={() => { setSession(null); setProductionUrl(''); setProductionStatus('Cleared. Press Generate to make new takes.'); }} />
+              )}
             </div>
 
             <div className="mt-6 border-t border-white/10 pt-5">
@@ -806,6 +871,11 @@ export default function VoiceoverPage() {
                 className="studio-step-input min-h-[130px] w-full resize-y px-3 py-3 text-xs leading-6"
                 placeholder="Describe the character's stable vocal identity and default delivery…" />
               <div className="mt-1 text-right text-[10px] text-slate-600">{style.length.toLocaleString()} characters</div>
+
+              <label className="mb-1.5 mt-4 block text-xs font-medium text-slate-400" htmlFor="steady-style">Short style for Steady voice (optional)</label>
+              <input id="steady-style" value={steadyStyle} maxLength={120} readOnly={!profileEditable} onChange={event => setSteadyStyle(event.target.value)}
+                className="studio-step-input w-full px-3 py-3 text-xs" placeholder="warm, slow, intimate" aria-describedby="steady-style-help" />
+              <p id="steady-style-help" className="mt-1 text-[11px] leading-5 text-slate-500">A few words on mood and pace. Google advises this for an even voice. If empty, the long direction above is used.</p>
 
               {profileMode === 'view' ? (
                 <div className="mt-4 space-y-2">
