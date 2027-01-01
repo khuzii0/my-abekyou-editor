@@ -57,7 +57,8 @@ export async function startStudio(options: { clientId?: string } = {}) {
     },
   } as any));
   const db = await mf.getD1Database('DB');
-  const sql = readFileSync(path.join(root, 'migrations/0001_init.sql'), 'utf8').replace(/--.*$/gm, '');
+  const sql = ['0001_init.sql', '0002_password_login.sql']
+    .map(file => readFileSync(path.join(root, 'migrations', file), 'utf8')).join('\n').replace(/--.*$/gm, '');
   for (const statement of sql.split(';')) if (statement.trim()) await db.prepare(statement).run();
 
   let cookies = '';
@@ -72,6 +73,7 @@ export async function startStudio(options: { clientId?: string } = {}) {
     mf, db, calls, state, call,
     setCookies: (value: string) => { cookies = value; },
     async nonce() {
+      cookies = '';
       const response = await call('GET', '/api/session');
       cookies = response.headers.get('set-cookie')!.split(';')[0];
       return (await response.json() as { nonce: string }).nonce;

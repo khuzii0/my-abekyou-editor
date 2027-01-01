@@ -108,9 +108,9 @@ export async function speak(request: Request, env: Env, ctx: ExecutionContext): 
   if (!key) {
     const row = await env.DB.prepare('SELECT status, last_used_at FROM gemini_key WHERE id = 1')
       .first<{ status: string; last_used_at: number }>();
-    if (!row) throw new HttpError(409, 'Add your Gemini API key first, on the Gemini key page.', { code: 'NO_KEY' });
+    if (!row) throw new HttpError(409, 'Add your Gemini API key first, on the Key & login page.', { code: 'NO_KEY' });
     if (row.status !== 'active') {
-      throw new HttpError(409, 'Google rejected your saved Gemini key. Replace it on the Gemini key page.', { code: 'INVALID_KEY' });
+      throw new HttpError(409, 'Google rejected your saved Gemini key. Replace it on the Key & login page.', { code: 'INVALID_KEY' });
     }
     throw new HttpError(429, 'Waiting for the next free Gemini slot.', {
       code: 'SPACING', retryAfterMs: Math.max(500, row.last_used_at + GEMINI_INTERVAL_MS - now),

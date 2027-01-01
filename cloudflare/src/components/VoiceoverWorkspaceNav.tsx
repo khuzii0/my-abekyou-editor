@@ -10,7 +10,7 @@ const links: Array<{ href: string; label: string; section: VoiceoverWorkspaceSec
   { href: '/voiceover', label: 'Gemini TTS', section: 'generator' },
   { href: '/voiceover/history', label: 'History', section: 'history' },
   { href: '/voiceover/instructions', label: 'Instructions', section: 'instructions' },
-  { href: '/voiceover/account', label: 'Gemini key', section: 'account' },
+  { href: '/voiceover/account', label: 'Key & login', section: 'account' },
 ];
 
 export default function VoiceoverWorkspaceNav({ active }: VoiceoverWorkspaceNavProps) {

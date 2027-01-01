@@ -1,5 +1,6 @@
 import { useEffect, useState, type FormEvent } from 'react';
 import VoiceoverWorkspaceNav from '../components/VoiceoverWorkspaceNav';
+import PasswordPanel from '../components/PasswordPanel';
 import { apiJson } from '../lib/api';
 
 interface KeyInfo {
@@ -113,9 +114,11 @@ export default function AccountPage({ onSignOut }: { onSignOut: (everywhere: boo
           )}
         </section>
 
+        <PasswordPanel />
+
         <section className="liquid-glass-panel p-5 sm:p-6">
-          <h2 className="text-lg font-semibold text-white">Sign-in</h2>
-          <p className="mt-2 text-sm leading-6 text-slate-400">You stay signed in for 30 days on each device. If you lose a device, sign out everywhere.</p>
+          <h2 className="text-lg font-semibold text-white">Your devices</h2>
+          <p className="mt-2 text-sm leading-6 text-slate-400">You stay signed in on each device until you sign out. If you lose a device, or used a shared computer, sign out everywhere.</p>
           <div className="mt-4 flex flex-wrap gap-2">
             <button type="button" disabled={busy} onClick={() => void run(() => onSignOut(false))} className={quiet}>Sign out here</button>
             <button type="button" disabled={busy} onClick={() => void run(() => onSignOut(true))} className={quiet}>Sign out everywhere</button>

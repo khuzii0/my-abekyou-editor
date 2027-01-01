@@ -1,5 +1,7 @@
 import { MAX_SETTING_LENGTH, SETTING_NAMES } from '../src/lib/limits';
-import { getSession, isSignedIn, requireSameOrigin, signIn, signOut } from './auth';
+import {
+  deletePassword, getSession, isSignedIn, requireSameOrigin, savePassword, signIn, signInWithPassword, signOut,
+} from './auth';
 import { deleteKey, getKey, saveKey, speak } from './gemini';
 import { deleteHistory, finishHistory, getAudio, getHistory, listHistory, putPart, startHistory } from './history';
 import { HttpError, json, readJson, UUID } from './http';
@@ -21,15 +23,18 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
   const path = new URL(request.url).pathname;
   const call = method + ' ' + path;
 
-  // The only two calls that work without a session.
+  // The only calls that work without a session.
   if (call === 'GET /api/session') return getSession(request, env);
   if (call === 'POST /api/session') return signIn(request, env);
+  if (call === 'POST /api/session/password') return signInWithPassword(request, env);
 
   if (!await isSignedIn(request, env)) throw new HttpError(401, 'Sign in first.', { code: 'SIGNED_OUT' });
 
   switch (call) {
     case 'DELETE /api/session': return signOut(request, env, false);
     case 'DELETE /api/sessions': return signOut(request, env, true);
+    case 'PUT /api/password': return savePassword(request, env);
+    case 'DELETE /api/password': return deletePassword(request, env);
     case 'GET /api/settings': return getSettings(env);
     case 'GET /api/gemini-key': return getKey(env);
     case 'PUT /api/gemini-key': return saveKey(request, env);

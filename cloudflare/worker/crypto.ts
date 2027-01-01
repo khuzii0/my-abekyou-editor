@@ -34,3 +34,19 @@ export async function unseal(secret: string, iv: string, ciphertext: string): Pr
   );
   return new TextDecoder().decode(data);
 }
+
+async function passwordKey(secret: string): Promise<CryptoKey> {
+  const material = await crypto.subtle.importKey('raw', fromBase64(secret), 'HKDF', false, ['deriveKey']);
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(), info: encoder.encode('abekyo-voice/password/v1') },
+    material, { name: 'HMAC', hash: 'SHA-256', length: 256 }, false, ['sign', 'verify'],
+  );
+}
+/** Keyed with VAULT_KEY, so a copy of the database alone cannot be used to guess. */
+export async function signPassword(secret: string, stretched: string): Promise<string> {
+  return toBase64(new Uint8Array(await crypto.subtle.sign('HMAC', await passwordKey(secret), encoder.encode(stretched))));
+}
+/** HMAC verification compares in constant time. */
+export async function checkPassword(secret: string, stretched: string, verifier: string): Promise<boolean> {
+  return crypto.subtle.verify('HMAC', await passwordKey(secret), fromBase64(verifier), encoder.encode(stretched));
+}

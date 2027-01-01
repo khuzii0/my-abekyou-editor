@@ -1,7 +1,7 @@
 import { generateKeyPairSync, randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { AUDIO_PART_SIZE, HISTORY_LIMIT } from '../src/lib/limits';
-import { GEMINI_KEY, geminiAnswer, idToken, startStudio, wav } from './harness';
+import { GEMINI_KEY, geminiAnswer, idToken, OWNER, startStudio, wav } from './harness';
 
 let studio: Awaited<ReturnType<typeof startStudio>>;
 beforeAll(async () => { studio = await startStudio(); });
@@ -37,7 +37,7 @@ describe('the lock', () => {
       ['GET', '/api/settings'], ['GET', '/api/gemini-key'], ['PUT', '/api/gemini-key'], ['DELETE', '/api/gemini-key'],
       ['POST', '/api/speech'], ['GET', '/api/history'], ['POST', '/api/history'], ['GET', '/api/history/' + id],
       ['DELETE', '/api/history/' + id], ['PUT', `/api/history/${id}/parts/0`], ['GET', `/api/audio/${id}.wav`],
-      ['PUT', '/api/settings/profiles'], ['DELETE', '/api/sessions'], ['GET', '/api/anything'],
+      ['PUT', '/api/settings/profiles'], ['DELETE', '/api/sessions'], ['PUT', '/api/password'], ['DELETE', '/api/password'], ['GET', '/api/anything'],
     ]) expect((await studio.call(method, path, method === 'PUT' || method === 'POST' ? {} : undefined)).status, method + path).toBe(401);
     studio.setCookies('__Host-abekyo_session=guess');
     expect((await studio.call('GET', '/api/history')).status).toBe(401);
@@ -77,6 +77,68 @@ describe('the lock', () => {
     await studio.signIn();
     expect((await studio.call('DELETE', '/api/sessions')).status).toBe(200);
     expect((await studio.call('GET', '/api/history')).status).toBe(401);
+  });
+});
+
+describe('password login', () => {
+  const salt = 'ab'.repeat(16);
+  const good = '1'.repeat(64);
+  const wrong = '2'.repeat(64);
+  const login = (email: string, password: string, ip = '1.1.1.1') =>
+    studio.call('POST', '/api/session/password', { email, password }, { 'cf-connecting-ip': ip });
+  const sessionCookie = (response: Response) =>
+    response.headers.getSetCookie().find(item => item.startsWith('__Host-abekyo_session='))?.split(';')[0] ?? '';
+  const reset = () => studio.db.prepare('DELETE FROM login_attempts').run();
+  beforeEach(async () => { await reset(); studio.setCookies(''); });
+
+  it('does nothing until the owner sets a password', async () => {
+    expect((await login(OWNER, good)).status).toBe(401);
+  });
+
+  it('can be set only after a fresh login, and signs out other devices', async () => {
+    const { session: other } = await studio.signIn();
+    await studio.signIn();
+    await studio.db.prepare('UPDATE sessions SET created_at = created_at - 3600000').run();
+    expect((await studio.call('PUT', '/api/password', { salt, password: good })).status).toBe(403);
+    await studio.signIn();
+    expect((await studio.call('PUT', '/api/password', { salt, password: 'plain text' })).status).toBe(400);
+    expect((await studio.call('PUT', '/api/password', { salt, password: good })).status).toBe(200);
+    expect((await studio.call('GET', '/api/history')).status).toBe(200);
+    studio.setCookies(other.split(';')[0]);
+    expect((await studio.call('GET', '/api/history')).status).toBe(401);
+    expect(JSON.stringify(await studio.db.prepare('SELECT * FROM password').first())).not.toContain(good);
+  });
+
+  it('accepts only the right email with the right password', async () => {
+    for (const [email, password] of [[OWNER, wrong], ['thief@example.com', good]]) {
+      const response = await login(email, password);
+      expect([response.status, (await response.json() as any).error, sessionCookie(response as Response)]).toEqual([401, 'Wrong email or password.', '']);
+    }
+    const response = await login(OWNER.toUpperCase(), good);
+    expect(response.status).toBe(200);
+    studio.setCookies(sessionCookie(response as Response));
+    expect((await studio.call('GET', '/api/history')).status).toBe(200);
+  });
+
+  it('locks out guessing, even many at once, but never Google login', async () => {
+    const burst = await Promise.all(Array.from({ length: 12 }, () => login(OWNER, wrong)));
+    expect(burst.filter(item => item.status === 401).length).toBeLessThanOrEqual(5);
+    expect((await login(OWNER, good)).status).toBe(429);
+    expect((await login(OWNER, good, '2.2.2.2')).status).toBe(200);
+    for (let index = 0; index < 30; index++) await login(OWNER, wrong, '3.3.3.' + index);
+    expect((await login(OWNER, good, '4.4.4.4')).status).toBe(429);
+    expect((await studio.signIn()).response.status).toBe(200);
+  });
+
+  it('keeps a used device signed in with no fixed end', async () => {
+    const { session } = await studio.signIn();
+    expect(session).toContain('Max-Age=34560000');
+    await studio.db.prepare('UPDATE sessions SET expires_at = ?').bind(Date.now() + 86_400_000).run();
+    const visit = await studio.call('GET', '/api/session');
+    expect(visit.headers.get('set-cookie')).toContain('Max-Age=34560000');
+    const row = await studio.db.prepare('SELECT MAX(expires_at) AS until FROM sessions').first<{ until: number }>();
+    expect(row!.until).toBeGreaterThan(Date.now() + 399 * 86_400_000);
+    expect((await studio.call('GET', '/api/session')).headers.get('set-cookie')).toBeNull();
   });
 });
 
@@ -214,7 +276,7 @@ describe('the studio', () => {
 describe('before sign-in is set up', () => {
   it('stays locked', async () => {
     const fresh = await startStudio({ clientId: '' });
-    expect(await (await fresh.call('GET', '/api/session')).json()).toEqual({ signedIn: false, clientId: '' });
+    expect(await (await fresh.call('GET', '/api/session')).json()).toEqual({ signedIn: false, clientId: '', passwordSalt: '' });
     expect((await fresh.call('POST', '/api/session', { credential: idToken() })).status).toBe(503);
     await fresh.mf.dispose();
   });

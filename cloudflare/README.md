@@ -14,8 +14,8 @@ Set in Cloudflare under the Worker's **Settings > Variables and Secrets**. Never
 | Name | What it is |
 |---|---|
 | `OWNER_EMAIL` | The only Google account that can sign in |
-| `VAULT_KEY` | 32 random bytes, base64. Changing it makes the saved Gemini key unreadable |
-| `GOOGLE_CLIENT_ID` | From Google Cloud. Until it is set, nobody can sign in |
+| `VAULT_KEY` | 32 random bytes, base64. Changing it makes the saved Gemini key unreadable and the password stop working |
+| `GOOGLE_CLIENT_ID` | From Google Cloud, for Google sign-in. This is also the way back in if the password is forgotten |
 
 ## Working on it
 
