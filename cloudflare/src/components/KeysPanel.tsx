@@ -6,7 +6,7 @@ interface KeyInfo {
   id: string; label: string; projectId: string; masked: string; status: 'active' | 'off' | 'rejected'; inUse: boolean;
   restUntil: number; quotaUntil: number; quotaKind: string; lastUsedAt: number; totalCalls: number; okCalls: number; limitedCalls: number; failedCalls: number; lastError: string | null;
 }
-interface Pause { model: string; quotaKind: string; until: number; projectId: string; projectLabel: string }
+interface Pause { model: string; quotaKind: string; until: number; projectId: string; projectKey: string; projectLabel: string }
 interface KeyList { keys: KeyInfo[]; pauses: Pause[]; gapMs: number }
 
 const EMPTY = { label: '', projectId: '', key: '' };
@@ -105,7 +105,7 @@ export default function KeysPanel() {
       {!list && !error && <p role="status" className="mt-5 text-sm text-slate-400">Loading…</p>}
 
       {list?.pauses.map(item => (
-        <div key={item.model + ':' + item.projectId} className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[0.05] p-4 text-xs leading-5 text-amber-100">
+        <div key={item.model + ':' + item.projectKey} className="mt-4 rounded-xl border border-amber-300/20 bg-amber-300/[0.05] p-4 text-xs leading-5 text-amber-100">
           <p>{PAUSE_NAMES[item.quotaKind] ?? 'Limit'} reached for {item.model} in project “{item.projectLabel}”.</p>
           <p className="mt-1 text-amber-100/75">This project's keys are resting until {new Date(item.until).toLocaleString()}. Other available projects can continue generating voiceover.</p>
         </div>
