@@ -12,6 +12,7 @@ interface VaultKey {
   id: string;
   source?: 'vault' | 'environment';
   label: string;
+  projectId?: string;
   maskedKey: string;
   status: 'active' | 'cooldown' | 'invalid';
   cooldownUntil?: number;
@@ -66,6 +67,9 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
   const [addOpen, setAddOpen] = useState(false);
   const [secret, setSecret] = useState('');
   const [label, setLabel] = useState('');
+  const [projectId, setProjectId] = useState('');
+  const [projectIdDraft, setProjectIdDraft] = useState('');
+  const [editingProjectIdId, setEditingProjectIdId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');
@@ -130,6 +134,7 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
       if (method === 'POST') {
         setSecret('');
         setLabel('');
+        setProjectId('');
         setAddOpen(false);
       }
       if (method === 'PATCH' && data.action === 'rename') {
@@ -153,11 +158,14 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold text-white">Gemini accounts</h2>
+            <h2 className="text-base font-semibold text-white">Gemini API Keys (swap quota)</h2>
             <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[10px] text-slate-300">
               {loading ? 'Loading…' : keys.length + ' connected'}
             </span>
           </div>
+          <p className="mt-1 text-xs text-slate-400">
+            Abekyo automatically rotates ready keys and cools down quota-limited keys. Keys from the same Google project share one quota pool.
+          </p>
           <p className="mt-1 text-xs text-slate-400">
             {loading ? 'Checking account availability.' :
               readyCount + ' ready' + (cooldownCount ? ' · ' + cooldownCount + ' cooling down' : '') +
@@ -235,8 +243,8 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
           {addOpen && (
             <form onSubmit={event => {
               event.preventDefault();
-              void action('POST', { key: secret, label });
-            }} className="grid gap-3 rounded-xl border border-indigo-400/20 bg-indigo-400/[0.035] p-3 sm:grid-cols-[minmax(150px,0.8fr)_minmax(200px,1.2fr)_auto] sm:items-end">
+              void action('POST', { key: secret, label, ...(projectId.trim() ? { projectId: projectId.trim() } : {}) });
+            }} className="grid gap-3 rounded-xl border border-indigo-400/20 bg-indigo-400/[0.035] p-3 sm:grid-cols-2 xl:grid-cols-[minmax(130px,0.7fr)_minmax(190px,1.1fr)_minmax(150px,0.8fr)_auto] sm:items-end">
               <label className="text-xs text-slate-300">Account name
                 <input aria-label="Gemini key label" value={label} maxLength={80}
                   onChange={event => setLabel(event.target.value)}
@@ -248,6 +256,12 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
                   autoComplete="new-password" spellCheck={false}
                   onChange={event => setSecret(event.target.value)}
                   placeholder="Paste API key" className="studio-step-input mt-2 block w-full p-3" />
+              </label>
+              <label className="text-xs text-slate-300">Google Project ID <span className="text-slate-500">(optional)</span>
+                <input aria-label="Google project ID" value={projectId} maxLength={120}
+                  onChange={event => setProjectId(event.target.value)}
+                  placeholder="Project ID or number"
+                  className="studio-step-input mt-2 block w-full p-3" />
               </label>
               <button type="submit" disabled={busy || !label.trim() || !secret.trim()}
                 className="liquid-btn-primary px-4 py-3 text-xs">Save account</button>
@@ -281,6 +295,7 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
                         </span>
                       </div>
                       <p className="mt-1 font-mono text-xs text-slate-400">{item.maskedKey}</p>
+                      {item.projectId && <p className="mt-1 text-[11px] text-slate-500">Google project: {item.projectId}</p>}
                       <p className="mt-1 text-xs text-slate-500">
                         {item.totalCalls} attempts · {item.successfulCalls ?? 0} successful ·
                         {' '}{item.rateLimitedCalls ?? 0} rate limited · {item.failedCalls ?? 0} other failures
@@ -313,6 +328,17 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
                             setDeleteId(null);
                           }}
                           className="rounded-lg border border-white/15 px-3 py-2 text-xs text-slate-200">Rename</button>
+                      )}
+                      {!isEnvironment && (
+                        <button type="button" disabled={busy}
+                          onClick={() => {
+                            setEditingProjectIdId(item.id);
+                            setProjectIdDraft(item.projectId ?? '');
+                            setEditingLabelId(null);
+                            setAddOpen(false);
+                            setDeleteId(null);
+                          }}
+                          className="rounded-lg border border-white/15 px-3 py-2 text-xs text-slate-200">Project ID</button>
                       )}
                       {!isEnvironment && (status === 'invalid' ?
                         <button type="button" disabled={busy}
@@ -351,6 +377,24 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
                       }} className="rounded-lg border border-white/10 px-3 py-2 text-xs text-slate-400">Cancel</button>
                     </form>
                   )}
+                  {editingProjectIdId === item.id && (
+                    <form onSubmit={event => {
+                      event.preventDefault();
+                      void action('PATCH', { id: item.id, action: 'set-project', projectId: projectIdDraft });
+                    }} className="mt-3 flex flex-wrap items-end gap-2 border-t border-white/5 pt-3">
+                      <label className="min-w-[220px] flex-1 text-xs text-slate-400">Google Project ID
+                        <input aria-label={'Google project ID for ' + item.label} value={projectIdDraft} maxLength={120}
+                          onChange={event => setProjectIdDraft(event.target.value)}
+                          placeholder="Project ID or number (blank to clear)"
+                          className="studio-step-input mt-1 block w-full px-3 py-2 text-xs" />
+                      </label>
+                      <button type="submit" disabled={busy}
+                        className="rounded-lg border border-indigo-400/30 px-3 py-2 text-xs text-indigo-200">Save project ID</button>
+                      <button type="button" disabled={busy} onClick={() => {
+                        setEditingProjectIdId(null); setProjectIdDraft('');
+                      }} className="rounded-lg border border-white/10 px-3 py-2 text-xs text-slate-400">Cancel</button>
+                    </form>
+                  )}
                   {isEnvironment && status === 'invalid' && <p className="mt-2 text-[11px] text-amber-200/80">
                     Correct GEMINI_API_KEY in .env.local and restart Abekyo. This environment key is read-only here.
                   </p>}
@@ -359,7 +403,7 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
             })}
           </div>
           <p className="text-[11px] leading-relaxed text-slate-500">
-            Account names are for your reference; each distinct saved API key is paced separately and used as its own quota account. API secrets remain private in .studio-private/gemini_keys.json and are never returned to the browser. Environment-key usage counters reset when the server restarts.
+            Keys with different Google Project IDs can be swapped as separate quota pools. Keys sharing one Project ID are cooled down together when that project reaches a Gemini quota limit. If you leave Project ID blank, Abekyo treats that key as its own independent pool. API secrets remain private in .studio-private/gemini_keys.json and are never returned to the browser. Environment-key usage counters reset when the server restarts.
           </p>
         </div>
       )}
