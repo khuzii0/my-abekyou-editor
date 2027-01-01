@@ -2,7 +2,7 @@ import { speechRequestFromDialogueTurns } from '../../lib/studio/gemini-voice';
 import { GEMINI_PREBUILT_VOICES, GEMINI_VOICE_MODELS, type GeminiVoiceModel } from '../../lib/studio/gemini-voice-constants';
 import { HttpError, json, readJson, UUID } from './http';
 import { readFailure, type Failure } from './keys/errors';
-import { leaseKey, type Lease } from './keys/store';
+import { leaseKey } from './keys/store';
 
 const ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const HEARTBEAT_MS = 10_000;
@@ -68,9 +68,8 @@ export async function speak(request: Request, env: Env, ctx: ExecutionContext): 
     throw new HttpError(400, error instanceof Error ? error.message : 'Invalid voice request.');
   }
 
-  const lease = await leaseKey(input.model, env);
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
-  ctx.waitUntil(relay(writable, lease, payload, input.model, takeId, env));
+  ctx.waitUntil(relay(writable, payload, input.model, takeId, env));
   return new Response(readable, { headers: AUDIO_HEADERS });
 }
 
@@ -81,69 +80,95 @@ export async function forgetTake(id: string, env: Env): Promise<Response> {
 }
 
 async function relay(
-  writable: WritableStream<Uint8Array>, lease: Lease, payload: string, model: string, takeId: string | null, env: Env,
+  writable: WritableStream<Uint8Array>, payload: string, model: string, takeId: string | null, env: Env,
 ): Promise<void> {
   const writer = writable.getWriter();
   const space = new TextEncoder().encode(' ');
   let lastBeat: Promise<void> = Promise.resolve();
   const timer = setInterval(() => { lastBeat = writer.write(space).catch(() => {}); }, HEARTBEAT_MS);
-  const fail = async (problem: Failure) => {
-    const { code, message, retryAfterMs } = await lease.failed(problem);
-    console.warn(JSON.stringify({ message: 'gemini failed', kind: problem.kind, code }));
+  const sendFailure = async (code: string, message: string, retryAfterMs = 0) => {
     clearInterval(timer);
     await lastBeat;
     await writer.write(new TextEncoder().encode(JSON.stringify({ failure: { code, message, retryAfterMs } })));
     await writer.close();
   };
-  let answered = false;
-  const giveUp = new AbortController();
-  const deadline = setTimeout(() => giveUp.abort(new DOMException('No answer', 'TimeoutError')), TIMEOUT_MS);
+  const attemptedProjects = new Set<string>();
   try {
-    const response = await fetch(ENDPOINT, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': lease.apiKey },
-      body: payload,
-      signal: giveUp.signal,
-    });
-    clearTimeout(deadline);
-    answered = true;
-    if (response.ok && response.body) {
-      // Only bookkeeping: never lose finished audio over it.
-      await lease.succeeded().catch(error => console.error(JSON.stringify({ message: 'call not counted', error: String(error) })));
-      clearInterval(timer);
-      await lastBeat;
-      writer.releaseLock();
-      if (!takeId) {
-        await response.body.pipeTo(writable);
-        return;
+    // A quota response cools the whole Google project. Try one key from each
+    // other available project before returning a failure to the browser.
+    for (let attempt = 0; attempt < 31; attempt++) {
+      let lease;
+      try {
+        lease = await leaseKey(model, env, attemptedProjects);
+      } catch (error) {
+        if (error instanceof HttpError) {
+          const code = typeof error.extra.code === 'string' ? error.extra.code : 'SERVER_ERROR';
+          const retryAfterMs = typeof error.extra.retryAfterMs === 'number' ? error.extra.retryAfterMs : 0;
+          await sendFailure(code, error.message, retryAfterMs);
+          return;
+        }
+        throw error;
       }
-      const [toBrowser, toKeep] = response.body.tee();
-      // KV refuses values over 25 MB. Then there is simply no spare copy.
-      const keep = env.AUDIO.put(takeKey(takeId), toKeep, { expirationTtl: KEEP_TAKE_SECONDS }).catch(async error => {
-        console.warn(JSON.stringify({ message: 'take not kept', error: String(error) }));
-        await toKeep.cancel().catch(() => {});
-      });
-      // If the browser goes away, still finish keeping the take.
-      await Promise.all([toBrowser.pipeTo(writable).catch(() => toBrowser.cancel().catch(() => {})), keep]);
-      return;
-    }
+      attemptedProjects.add(lease.projectKey);
+      const giveUp = new AbortController();
+      const deadline = setTimeout(() => giveUp.abort(new DOMException('No answer', 'TimeoutError')), TIMEOUT_MS);
+      let answered = false;
+      try {
+        const response = await fetch(ENDPOINT, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-goog-api-key': lease.apiKey },
+          body: payload,
+          signal: giveUp.signal,
+        });
+        clearTimeout(deadline);
+        answered = true;
+        if (response.ok && response.body) {
+          // Bookkeeping must never prevent delivery of a completed voice take.
+          await lease.succeeded().catch(error => console.error(JSON.stringify({ message: 'call not counted', error: String(error) })));
+          clearInterval(timer);
+          await lastBeat;
+          writer.releaseLock();
+          if (!takeId) {
+            await response.body.pipeTo(writable);
+            return;
+          }
+          const [toBrowser, toKeep] = response.body.tee();
+          const keep = env.AUDIO.put(takeKey(takeId), toKeep, { expirationTtl: KEEP_TAKE_SECONDS }).catch(async error => {
+            console.warn(JSON.stringify({ message: 'take not kept', error: String(error) }));
+            await toKeep.cancel().catch(() => {});
+          });
+          await Promise.all([toBrowser.pipeTo(writable).catch(() => toBrowser.cancel().catch(() => {})), keep]);
+          return;
+        }
 
-    await fail(await readFailure(response, model, lease.apiKey));
-  } catch (error) {
-    const name = error instanceof Error ? error.name : 'unknown';
-    console.warn(JSON.stringify({ message: 'gemini relay failed', error: name }));
-    // Once Google has answered, a broken stream is not the key's fault.
-    if (answered) {
-      await writer.abort(error).catch(() => {});
-      return;
+        const problem = await readFailure(response, model, lease.apiKey);
+        const decision = await lease.failed(problem);
+        console.warn(JSON.stringify({ message: 'gemini failed', kind: problem.kind, code: decision.code, project: lease.projectKey }));
+        if (decision.pause || decision.reject || problem.kind === 'server') {
+          continue;
+        }
+        await sendFailure(decision.code, decision.message, decision.retryAfterMs);
+        return;
+      } catch (error) {
+        const name = error instanceof Error ? error.name : 'unknown';
+        console.warn(JSON.stringify({ message: 'gemini relay failed', error: name, project: lease.projectKey }));
+        if (answered) {
+          await writer.abort(error).catch(() => {});
+          return;
+        }
+        await lease.failed({
+          kind: 'server', until: Date.now() + 15_000,
+          message: name === 'TimeoutError' ? 'Gemini took too long to answer.' : 'The connection to Gemini failed.',
+        }).catch(() => {});
+      } finally {
+        clearTimeout(deadline);
+      }
     }
-    // The browser may already be gone; then there is nobody left to tell.
-    await fail({
-      kind: 'server', until: 0,
-      message: name === 'TimeoutError' ? 'Gemini took too long to answer.' : 'The connection to Gemini failed.',
-    }).catch(() => {});
+    await sendFailure('RATE_LIMITED', 'No additional Gemini project is currently available. Retry this voiceover after a project quota or request slot resets.', 60_000);
+  } catch (error) {
+    console.error(JSON.stringify({ message: 'Gemini failover ended unexpectedly', error: error instanceof Error ? error.message : String(error) }));
+    await sendFailure('SERVER_ERROR', 'Gemini voice generation could not finish. Retry the voiceover; completed parts are kept.', 15_000).catch(() => {});
   } finally {
-    clearTimeout(deadline);
     clearInterval(timer);
   }
 }
