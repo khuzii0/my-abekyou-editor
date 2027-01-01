@@ -48,7 +48,9 @@ const REMOTION_BUNDLE_OUT_DIR = path.join(
 
 let bundlePromise: Promise<string> | null = null;
 
-function getRemotionBundle(): Promise<string> {
+type Bundle = typeof import('@remotion/bundler').bundle;
+
+function getRemotionBundle(bundle: Bundle): Promise<string> {
   // In development, always rebuild so edits under src/ are picked up — the
   // fixed outDir means we overwrite in place rather than accumulate.
   if (process.env.NODE_ENV === 'development') {
@@ -284,7 +286,10 @@ export async function POST(request: NextRequest) {
 
   // Propagated into renderMedia so that a client disconnect can abort the
   // heavy frame-rendering phase instead of leaving it running to completion.
-  const { cancelSignal, cancel: cancelRender } = makeCancelSignal();
+  // The renderer is loaded inside the stream, so a disconnect that happens
+  // before then is remembered in `cancelled` and applied once it is ready.
+  let cancelled = false;
+  let cancelRender: (() => void) | null = null;
 
   const stream = new ReadableStream<Uint8Array>({
     async start(controller) {
@@ -306,6 +311,9 @@ export async function POST(request: NextRequest) {
           import('@remotion/bundler'),
           import('@remotion/renderer'),
         ]);
+        const { cancelSignal, cancel } = makeCancelSignal();
+        cancelRender = cancel;
+        if (cancelled) cancel();
         if (studioTarget) await mkdir(studioTarget.directory,{recursive:true});
         send({
           type: 'progress',
@@ -313,7 +321,7 @@ export async function POST(request: NextRequest) {
           progress: 2,
           message: 'Preparing render engine…',
         });
-        const bundled = await getRemotionBundle();
+        const bundled = await getRemotionBundle(bundle);
 
         send({
           type: 'progress',
@@ -414,7 +422,8 @@ export async function POST(request: NextRequest) {
       // current Remotion API — they will still run to completion — but those
       // phases are short compared to renderMedia.
       try {
-        cancelRender();
+        cancelled = true;
+        cancelRender?.();
       } catch {
         /* already cancelled or not yet armed */
       }

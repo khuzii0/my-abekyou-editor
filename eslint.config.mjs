@@ -11,6 +11,8 @@ const eslintConfig = defineConfig([
     ".next/**",
     "out/**",
     "build/**",
+    // A separate app with its own checks.
+    "cloudflare/**",
     "next-env.d.ts",
   ]),
   {

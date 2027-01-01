@@ -49,7 +49,8 @@ async function readHistory(id?: string) {
 }
 
 beforeEach(() => {
-  fakeNow += 30_000;
+  // Longer than any cooldown a previous test can leave on the shared fake key.
+  fakeNow += 10 * 60_000;
   vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
   process.env.GEMINI_API_KEY = 'fake-voiceover-test-key';
   provider.mockReset();

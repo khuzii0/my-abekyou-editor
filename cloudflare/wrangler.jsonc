@@ -1,0 +1,27 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "abekyo-voice",
+  "main": "worker/index.ts",
+  "compatibility_date": "2026-12-31",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": true,
+  "preview_urls": false,
+  // Near the database, and in a region where the Gemini API is available.
+  "placement": { "region": "aws:ap-south-1" },
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    { "binding": "DB", "database_name": "abekyo-voice", "database_id": "28484522-f9e6-48e1-821d-7dd7aca98c74", "migrations_dir": "migrations" }
+  ],
+  "kv_namespaces": [{ "binding": "AUDIO", "id": "9fafb83024104ad397b4d07f187a0f9b" }],
+  // Values live only in Cloudflare (Worker > Settings > Variables and Secrets).
+  "secrets": { "required": ["VAULT_KEY", "OWNER_EMAIL"] },
+  "observability": {
+    "enabled": true,
+    "logs": { "enabled": true, "head_sampling_rate": 1 },
+    "traces": { "enabled": true, "head_sampling_rate": 0.05 }
+  }
+}

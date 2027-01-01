@@ -1,0 +1,28 @@
+# Abekyo Voiceover, online
+
+The voiceover studio as a private website on Cloudflare's free plan. The video editor stays in the desktop app.
+
+- **Browser** (`src/`): the pages, joining the audio, and resuming unfinished work.
+- **Worker** (`worker/`): login, the encrypted Gemini key, and storage. It passes Gemini's audio through without decoding it, to stay within the free plan's 10 ms of CPU time.
+- **D1** holds sessions, settings and history details. **KV** holds the audio, in 4 MB parts.
+- The script parser and chunk planner are shared with the desktop app, from `../lib/studio`.
+
+## Secrets
+
+Set in Cloudflare under the Worker's **Settings > Variables and Secrets**. Never commit them: this repository is public.
+
+| Name | What it is |
+|---|---|
+| `OWNER_EMAIL` | The only Google account that can sign in |
+| `VAULT_KEY` | 32 random bytes, base64. Changing it makes the saved Gemini key unreadable |
+| `GOOGLE_CLIENT_ID` | From Google Cloud. Until it is set, nobody can sign in |
+
+## Working on it
+
+```bash
+npm ci
+npm run check   # types, then tests with a fake Google and a fake Gemini
+npm run build
+```
+
+Cloudflare runs these and deploys on every push to the connected branch. New files in `migrations/` are not applied automatically: run `npx wrangler d1 migrations apply DB --remote`.

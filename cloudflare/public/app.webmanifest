@@ -1,0 +1,1 @@
+{ "name": "Abekyo Voiceover", "short_name": "Abekyo", "start_url": "/voiceover", "display": "standalone", "background_color": "#06080f", "theme_color": "#06080f", "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml" }] }
