@@ -4,7 +4,7 @@ import { parseVoiceoverScript } from '../../lib/studio/voiceover-script';
 import { joinSteady, loudness, measure, medianPitch } from '../src/lib/audio';
 import { findWarnings } from '../src/lib/checks';
 import { DEFAULT_NARRATOR } from '../src/lib/default-voice';
-import { makePlan, spokenText, splitSentences, STEADY_PART_CHARACTERS, type SteadyProfile } from '../src/lib/plan';
+import { makePlan, spokenText, PART_CHARACTERS, splitSentences, type SteadyProfile } from '../src/lib/plan';
 import { joinWavs, type Bytes } from '../src/lib/wav';
 
 const voices: SteadyProfile[] = [
@@ -67,12 +67,26 @@ describe('steady mode', () => {
       const plan = steady(script);
       expect(plan.chunks.map(spokenText).join(' ')).toBe(letters(parseVoiceoverScript(script).spokenText));
       for (const chunk of plan.chunks) {
-        expect(spokenText(chunk).length).toBeLessThanOrEqual(STEADY_PART_CHARACTERS);
+        expect(spokenText(chunk).length).toBeLessThanOrEqual(PART_CHARACTERS.steady);
         expect(spokenText(chunk)).toMatch(/[.!?]["”]?$/);
         expect(spokenText(chunk)).not.toMatch(/(Dr|a\.m)\.$/);
       }
       expect(plan.chunks.map(chunk => chunk.index)).toEqual(plan.chunks.map((_, index) => index + 1));
       if (words === 1_500) expect(plan.chunks.length).toBeLessThanOrEqual(7);
+    }
+  });
+
+  it('needs about two requests for ten minutes in long narration', () => {
+    for (const [words, most] of [[1_300, 2], [1_500, 2], [1_650, 2], [3_000, 4]]) {
+      const script = story(words);
+      const plan = makePlan('saver', parseVoiceoverScript(script), voices, 'Narrator');
+      expect(plan.chunks.length).toBeLessThanOrEqual(most);
+      expect(plan.chunks.map(spokenText).join(' ')).toBe(letters(parseVoiceoverScript(script).spokenText));
+      const sizes = plan.chunks.map(chunk => spokenText(chunk).split(' ').length);
+      // 100 words a minute is slower than any narrator, and must still fit in 11 minutes.
+      expect(Math.max(...sizes) / 100).toBeLessThan(10.5);
+      if (words === 1_500) expect(Math.min(...sizes)).toBeGreaterThan(500);
+      expect(plan.chunks[0].turns[0].style).toBe('warm, slow');
     }
   });
 

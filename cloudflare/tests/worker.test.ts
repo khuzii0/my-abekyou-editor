@@ -188,6 +188,45 @@ describe('the studio', () => {
     expect(JSON.parse(text).steps).toHaveLength(1);
   });
 
+  it('returns a take that got lost on the way without asking Google again', async () => {
+    await freeSlot();
+    studio.state.gemini = () => ({ status: 200, body: geminiAnswer(300) });
+    const takeId = randomUUID();
+    const first = await (await studio.call('POST', '/api/speech', { ...speech, takeId, retry: false })).text();
+    const before = studio.calls.length;
+    const again = await studio.call('POST', '/api/speech', { ...speech, takeId, retry: true });
+    expect(JSON.parse(await again.text())).toEqual(JSON.parse(first));
+    expect(studio.calls.length).toBe(before);
+    expect((await studio.call('DELETE', '/api/speech/' + takeId)).status).toBe(200);
+    await freeSlot();
+    await (await studio.call('POST', '/api/speech', { ...speech, takeId, retry: true })).text();
+    expect(studio.calls.length).toBe(before + 1);
+    await studio.call('DELETE', '/api/speech/' + takeId);
+  });
+
+  it('keeps the take when the browser disconnects', async () => {
+    await freeSlot();
+    const takeId = randomUUID();
+    const response = await studio.call('POST', '/api/speech', { ...speech, takeId, retry: false });
+    const reader = response.body!.getReader();
+    await reader.read();
+    await reader.cancel();
+    const before = studio.calls.length;
+    const kv = await studio.mf.getKVNamespace('AUDIO');
+    await expect.poll(async () => (await kv.list({ prefix: 'speech/' })).keys.length, { timeout: 10_000 }).toBe(1);
+    const again = await studio.call('POST', '/api/speech', { ...speech, takeId, retry: true });
+    expect(JSON.parse(await again.text()).steps).toHaveLength(1);
+    expect(studio.calls.length).toBe(before);
+    await studio.call('DELETE', '/api/speech/' + takeId);
+  });
+
+  it('still delivers audio that is too big to keep a copy of', async () => {
+    await freeSlot();
+    studio.state.gemini = () => ({ status: 200, body: geminiAnswer(600) });
+    const text = await (await studio.call('POST', '/api/speech', { ...speech, takeId: randomUUID(), retry: false })).text();
+    expect(JSON.parse(text).steps[0].content[0].data.length).toBeGreaterThan(38_000_000);
+  });
+
   it('reports a used-up day and then stops asking Google', async () => {
     await freeSlot();
     studio.state.gemini = () => ({ status: 429, body: JSON.stringify({ error: { code: 429, status: 'RESOURCE_EXHAUSTED', message: 'Quota for ' + GEMINI_KEY, details: [{ quotaId: 'RequestsPerDayPerProject' }] } }) });

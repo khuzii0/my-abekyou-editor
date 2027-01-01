@@ -3,11 +3,21 @@ import { GEMINI_PREBUILT_VOICES, GEMINI_VOICE_MODELS, type GeminiVoiceModel } fr
 import { diagnoseGeminiResponse } from '../../lib/studio/gemini-quota-diagnostics';
 import { GEMINI_INTERVAL_MS } from '../src/lib/limits';
 import { seal, unseal } from './crypto';
-import { HttpError, json, readJson } from './http';
+import { HttpError, json, readJson, UUID } from './http';
 
 const ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const HEARTBEAT_MS = 10_000;
-const TIMEOUT_MS = 280_000;
+/** Only until Google starts to answer. A slow download is never cut off. */
+const TIMEOUT_MS = 600_000;
+/** A finished take is kept this long, in case it never reached the browser. */
+const KEEP_TAKE_SECONDS = 6 * 60 * 60;
+const takeKey = (id: string) => 'speech/' + id.toLowerCase();
+
+const AUDIO_HEADERS = {
+  'Content-Type': 'application/json; charset=utf-8',
+  'Cache-Control': 'no-store, private, no-transform',
+  'X-Content-Type-Options': 'nosniff',
+};
 
 interface KeyRow {
   label: string; masked: string; iv: string; ciphertext: string; status: string; created_at: number;
@@ -85,7 +95,13 @@ export function parseSpeechInput(body: Record<string, unknown>): SpeechInput {
  * status line has gone out by then, failures arrive as { failure: {...} }.
  */
 export async function speak(request: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
-  const input = parseSpeechInput(await readJson(request, 300_000));
+  const body = await readJson(request, 300_000);
+  const input = parseSpeechInput(body);
+  const takeId = typeof body.takeId === 'string' && UUID.test(body.takeId) ? body.takeId : null;
+  if (takeId && body.retry === true) {
+    const kept = await env.AUDIO.get(takeKey(takeId), 'stream');
+    if (kept) return new Response(kept, { headers: AUDIO_HEADERS });
+  }
   let payload: string;
   try {
     payload = JSON.stringify(speechRequestFromDialogueTurns(input.model, input.turns, input.speakers));
@@ -119,18 +135,18 @@ export async function speak(request: Request, env: Env, ctx: ExecutionContext): 
   const apiKey = await unseal(env.VAULT_KEY, key.iv, key.ciphertext);
 
   const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
-  ctx.waitUntil(relay(writable, apiKey, payload, input.model, env));
-  return new Response(readable, {
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store, private, no-transform',
-      'X-Content-Type-Options': 'nosniff',
-    },
-  });
+  ctx.waitUntil(relay(writable, apiKey, payload, input.model, takeId, env));
+  return new Response(readable, { headers: AUDIO_HEADERS });
+}
+
+/** The browser has the take, so the spare copy can go. */
+export async function forgetTake(id: string, env: Env): Promise<Response> {
+  await env.AUDIO.delete(takeKey(id));
+  return json({ forgotten: true });
 }
 
 async function relay(
-  writable: WritableStream<Uint8Array>, apiKey: string, payload: string, model: string, env: Env,
+  writable: WritableStream<Uint8Array>, apiKey: string, payload: string, model: string, takeId: string | null, env: Env,
 ): Promise<void> {
   const writer = writable.getWriter();
   const space = new TextEncoder().encode(' ');
@@ -142,19 +158,33 @@ async function relay(
     await writer.write(new TextEncoder().encode(JSON.stringify({ failure })));
     await writer.close();
   };
+  const giveUp = new AbortController();
+  const deadline = setTimeout(() => giveUp.abort(new DOMException('No answer', 'TimeoutError')), TIMEOUT_MS);
   try {
     const response = await fetch(ENDPOINT, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
       body: payload,
-      signal: AbortSignal.timeout(TIMEOUT_MS),
+      signal: giveUp.signal,
     });
+    clearTimeout(deadline);
     if (response.ok && response.body) {
       await env.DB.prepare('UPDATE gemini_key SET ok_calls = ok_calls + 1, last_error = NULL WHERE id = 1').run();
       clearInterval(timer);
       await lastBeat;
       writer.releaseLock();
-      await response.body.pipeTo(writable);
+      if (!takeId) {
+        await response.body.pipeTo(writable);
+        return;
+      }
+      const [toBrowser, toKeep] = response.body.tee();
+      // KV refuses values over 25 MB. Then there is simply no spare copy.
+      const keep = env.AUDIO.put(takeKey(takeId), toKeep, { expirationTtl: KEEP_TAKE_SECONDS }).catch(async error => {
+        console.warn(JSON.stringify({ message: 'take not kept', error: String(error) }));
+        await toKeep.cancel().catch(() => {});
+      });
+      // If the browser goes away, still finish keeping the take.
+      await Promise.all([toBrowser.pipeTo(writable).catch(() => toBrowser.cancel().catch(() => {})), keep]);
       return;
     }
 
@@ -186,6 +216,7 @@ async function relay(
       message: name === 'TimeoutError' ? 'Gemini took too long to answer.' : 'The connection to Gemini failed.',
     }).catch(() => {});
   } finally {
+    clearTimeout(deadline);
     clearInterval(timer);
   }
 }

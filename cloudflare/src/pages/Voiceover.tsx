@@ -14,9 +14,9 @@ import VoiceoverAudioPlayer from '../components/VoiceoverAudioPlayer';
 import SteadyParts from '../components/SteadyParts';
 import VoiceoverWorkspaceNav from '../components/VoiceoverWorkspaceNav';
 import { apiJson } from '../lib/api';
-import { generateVoiceover as runGeneration, requestSpeech, type Phase as VoiceoverProgressPhase, type Progress as VoiceoverProgress, type SteadySession } from '../lib/generation';
+import { generateVoiceover as runGeneration, requestSpeech, tryFirstPart, type Phase as VoiceoverProgressPhase, type Progress as VoiceoverProgress, type SteadySession } from '../lib/generation';
 import { DEFAULT_NARRATOR } from '../lib/default-voice';
-import { estimateMinutes, makePlan, type Mode, type SteadyProfile } from '../lib/plan';
+import { estimateMinutes, makePlan, MODES, type Mode, type SteadyProfile } from '../lib/plan';
 import Link, { setLeaveGuard } from '../lib/router';
 import { DRAFT_KEY, LOCAL_KEYS, saveSetting } from '../lib/sync';
 import { joinWavs } from '../lib/wav';
@@ -147,7 +147,8 @@ export default function VoiceoverPage() {
   const [productionJobId, setProductionJobId] = useState<string | null>(null);
   const [productionHistoryId, setProductionHistoryId] = useState<string | null>(null);
   const [productionHistorySaved, setProductionHistorySaved] = useState<boolean | null>(null);
-  const [mode, setMode] = useState<Mode>(() => window.localStorage.getItem(MODE_KEY) === 'steady' ? 'steady' : 'classic');
+  const [mode, setMode] = useState<Mode>(() => MODES.find(item => item === window.localStorage.getItem(MODE_KEY)) ?? 'classic');
+  const [firstPart, setFirstPart] = useState<{ plan: unknown; url: string; seconds: number } | null>(null);
   const [steadyStyle, setSteadyStyle] = useState('');
   const [notes, setNotes] = useState<string[]>([]);
   const [session, setSession] = useState<SteadySession | null>(null);
@@ -230,6 +231,16 @@ export default function VoiceoverPage() {
   }, [mode, parsed.result, profilesForPlanning, selectedProfileName, profilesLoaded]);
   const chunkPlan = requestPlanState?.plan ?? null;
   const characterValidationMessage = requestPlanState?.error ?? '';
+  /** What each way would cost for this script, shown before anything is spent. */
+  const requestCounts = useMemo(() => Object.fromEntries(MODES.map(item => {
+    if (!parsed.result?.wordCount || !profilesLoaded) return [item, 0];
+    try {
+      return [item, makePlan(item, parsed.result, profilesForPlanning, selectedProfileName).chunks.length];
+    } catch {
+      return [item, 0];
+    }
+  })) as Record<Mode, number>, [parsed.result, profilesForPlanning, selectedProfileName, profilesLoaded]);
+  const suggestSaver = (parsed.result?.wordCount ?? 0) >= 750 && requestCounts.saver > requestCounts.classic;
   const longestMinutes = Math.max(0, ...(chunkPlan?.chunks.map(estimateMinutes) ?? []));
 
   useEffect(() => {
@@ -490,6 +501,24 @@ export default function VoiceoverPage() {
     }
   };
 
+  const makeFirstPart = async () => {
+    if (busy || productionBusy || !chunkPlan) return;
+    setBusy(true);
+    setProductionError('');
+    setProductionStatus('Making part 1…');
+    try {
+      const { url, seconds, reused } = await tryFirstPart({ mode, script, profiles: profilesForPlanning, selectedProfileName }, setProductionStatus);
+      if (firstPart) URL.revokeObjectURL(firstPart.url);
+      setFirstPart({ plan: chunkPlan, url, seconds });
+      setProductionStatus(reused ? 'Part 1 was already made, so this used no request.' : '');
+    } catch (err) {
+      setProductionError(err instanceof Error ? err.message : 'Part 1 could not be made.');
+      setProductionStatus('');
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const audition = async () => {
     if (busy || productionBusy) return;
     if (!previewText.trim() || previewText.trim().length > 500) {
@@ -596,35 +625,38 @@ export default function VoiceoverPage() {
               <span>{speechWords} spoken words · {segmentCount} timeline events</span>
             </div>
             <div className="mt-4 rounded-xl border border-violet-400/20 bg-violet-400/[0.045] p-4">
-              <fieldset disabled={productionBusy} className="mb-4 grid gap-2 sm:grid-cols-2">
+              <fieldset disabled={productionBusy} className="mb-4 grid gap-2 sm:grid-cols-3">
                 <legend className="mb-2 text-xs font-medium text-slate-400">How to make the audio</legend>
-                {([['classic', 'Classic', 'Your original way. Fewest Gemini requests.'],
-                  ['steady', 'Steady voice', 'Keeps the voice more even. Uses more requests.']] as const).map(([value, title, text]) => (
+                {([['classic', 'Classic', 'Your original way. Best for short scripts and dialogue.'],
+                  ['saver', 'Long narration', 'Few requests, without reaching Gemini’s 11-minute limit.'],
+                  ['steady', 'Steady voice', 'The most even voice. Uses the most requests.']] as const).map(([value, title, text]) => (
                   <label key={value} className={'flex cursor-pointer items-start gap-3 rounded-lg border p-3 focus-within:outline-2 focus-within:outline-indigo-300 ' +
                     (mode === value ? 'border-violet-400/50 bg-violet-400/10' : 'border-white/10 hover:bg-white/[0.04]')}>
                     <input type="radio" name="mode" value={value} checked={mode === value} onChange={() => chooseMode(value)} className="mt-0.5 accent-violet-400" />
-                    <span><span className="block text-sm font-semibold text-white">{title}</span><span className="block text-xs leading-5 text-slate-400">{text}</span></span>
+                    <span><span className="block text-sm font-semibold text-white">{title}</span>
+                      {requestCounts[value] > 0 && <span className="block text-xs font-medium text-violet-200">{requestCounts[value]} request{requestCounts[value] === 1 ? '' : 's'}{value === 'saver' && suggestSaver ? ' · suggested for this script' : ''}</span>}
+                      <span className="block text-xs leading-5 text-slate-400">{text}</span></span>
                   </label>
                 ))}
               </fieldset>
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
                   <p className="text-sm font-semibold text-white">Generate the full script</p>
-                  <p className="mt-1 text-xs leading-5 text-slate-400">{mode === 'steady'
-                    ? 'Short parts that end at natural pauses, matched in volume. You can listen to each part and make it again.'
+                  <p className="mt-1 text-xs leading-5 text-slate-400">{mode !== 'classic'
+                    ? 'Parts that end at natural pauses, matched in volume. You can listen to each part and make it again.'
                     : 'Automatically optimizes every dialogue boundary, keeps each request to one or two saved character voices, and preserves the script order.'}</p>
                 </div>
                 <button type="button" onClick={() => void generateVoiceover()}
                   disabled={productionBusy || busy || !profilesLoaded || profileMode !== 'view' || !speechWords || !!parsed.error || !chunkPlan || !!characterValidationMessage}
                   className="liquid-btn-primary px-4 py-3 text-sm font-semibold disabled:cursor-not-allowed disabled:opacity-50">
-                  {productionBusy ? 'Generating voiceover…' : mode === 'steady' ? 'Generate steady voiceover' : 'Generate optimized voiceover'}
+                  {productionBusy ? 'Generating voiceover…' : mode === 'classic' ? 'Generate optimized voiceover' : 'Generate voiceover'}
                 </button>
               </div>
               {chunkPlan && (
                 <div className="mt-3 rounded-lg border border-white/10 bg-black/10 px-3 py-3">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-xs font-semibold text-slate-200">
-                      {mode === 'steady' ? 'Steady voice' : 'Optimized minimum'}: {chunkPlan.chunks.length} Gemini request{chunkPlan.chunks.length === 1 ? '' : 's'}
+                      {mode === 'steady' ? 'Steady voice' : mode === 'saver' ? 'Long narration' : 'Optimized minimum'}: {chunkPlan.chunks.length} Gemini request{chunkPlan.chunks.length === 1 ? '' : 's'}
                     </span>
                     <span className="text-[11px] text-slate-400">
                       Largest chunk: ~{chunkPlan.maxChunkEstimatedTokens.toLocaleString()} / 7,000 estimated tokens
@@ -642,7 +674,7 @@ export default function VoiceoverPage() {
               )}
               {mode === 'classic' && longestMinutes > 9 && (
                 <p role="status" className="mt-3 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] p-3 text-xs leading-5 text-amber-200">
-                  One request holds about {Math.round(longestMinutes)} minutes of speech. Gemini can stop at about 11 minutes, so the end may be missing. Use Steady voice, or split the script.
+                  One request holds about {Math.round(longestMinutes)} minutes of speech. Gemini can stop at about 11 minutes, so the end may be missing. Use Long narration instead.
                 </p>
               )}
               {characterValidationMessage && (
@@ -740,6 +772,24 @@ export default function VoiceoverPage() {
 
               {productionStatus && <p role="status" className="mt-3 text-xs text-slate-300">{productionStatus}</p>}
               {productionError && <p role="alert" className="mt-3 rounded-lg border border-rose-400/20 bg-rose-400/[0.06] p-3 text-xs text-rose-200">{productionError}</p>}
+              {mode !== 'classic' && session?.record.script.trim() !== script.trim() && !productionBusy && chunkPlan && chunkPlan.chunks.length > 1 && (
+                <div className="mt-3 rounded-lg border border-white/10 bg-black/10 p-3">
+                  {firstPart?.plan === chunkPlan ? (
+                    <>
+                      <p className="mb-2 text-xs leading-5 text-slate-300">Part 1 is ready ({Math.max(1, Math.round(firstPart.seconds / 60))} min). If you like it, press Generate voiceover: it is reused, and only {chunkPlan.chunks.length - 1} more {chunkPlan.chunks.length === 2 ? 'request is' : 'requests are'} used.</p>
+                      <audio controls src={firstPart.url} className="w-full" />
+                    </>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <p className="text-xs leading-5 text-slate-400">Not sure about the voice? Hear part 1 first. It is kept and reused, so nothing is wasted.</p>
+                      <button type="button" onClick={() => void makeFirstPart()} disabled={busy || !profilesLoaded || profileMode !== 'view' || !!characterValidationMessage}
+                        className="rounded-lg border border-violet-400/25 px-3 py-2 text-xs font-semibold text-violet-200 hover:bg-violet-400/10 disabled:cursor-not-allowed disabled:opacity-40">
+                        {busy ? 'Working…' : 'Make part 1 first'}
+                      </button>
+                    </div>
+                  )}
+                </div>
+              )}
               {notes.length > 0 && (
                 <div role="status" className="mt-3 rounded-lg border border-amber-400/20 bg-amber-400/[0.06] p-3 text-xs leading-5 text-amber-200">
                   <p className="font-semibold">Listen before you use it</p>
@@ -872,10 +922,10 @@ export default function VoiceoverPage() {
                 placeholder="Describe the character's stable vocal identity and default delivery…" />
               <div className="mt-1 text-right text-[10px] text-slate-600">{style.length.toLocaleString()} characters</div>
 
-              <label className="mb-1.5 mt-4 block text-xs font-medium text-slate-400" htmlFor="steady-style">Short style for Steady voice (optional)</label>
+              <label className="mb-1.5 mt-4 block text-xs font-medium text-slate-400" htmlFor="steady-style">Short style (optional)</label>
               <input id="steady-style" value={steadyStyle} maxLength={120} readOnly={!profileEditable} onChange={event => setSteadyStyle(event.target.value)}
                 className="studio-step-input w-full px-3 py-3 text-xs" placeholder="warm, slow, intimate" aria-describedby="steady-style-help" />
-              <p id="steady-style-help" className="mt-1 text-[11px] leading-5 text-slate-500">A few words on mood and pace. Google advises this for an even voice. If empty, the long direction above is used.</p>
+              <p id="steady-style-help" className="mt-1 text-[11px] leading-5 text-slate-500">A few words on mood and pace, used by Long narration and Steady voice. Google advises this for an even voice. If empty, the long direction above is used.</p>
 
               {profileMode === 'view' ? (
                 <div className="mt-4 space-y-2">

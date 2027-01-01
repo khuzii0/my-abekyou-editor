@@ -38,9 +38,9 @@ interface GenerationInput {
 const MAX_AUTOMATIC_WAIT_MS = 2 * 60 * 1000;
 const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
-async function requestOnce(request: SpeechRequest): Promise<{ wav: Uint8Array<ArrayBuffer>; blocks: number }> {
+async function requestOnce(request: SpeechRequest, takeId: string, retry: boolean): Promise<{ wav: Uint8Array<ArrayBuffer>; blocks: number }> {
   const response = await api('/api/speech', {
-    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request),
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ...request, takeId, retry }),
   });
   let body: { failure?: { code: string; message: string; retryAfterMs: number } };
   try {
@@ -55,13 +55,36 @@ async function requestOnce(request: SpeechRequest): Promise<{ wav: Uint8Array<Ar
   return { wav: new Uint8Array(await blob.arrayBuffer()), blocks: blocks.length };
 }
 
-/** Waits for the next slot and retries short problems. Long waits are reported. */
-export async function requestSpeech(request: SpeechRequest, onWait: (message: string) => void = () => {}) {
+/**
+ * Remembers which takes were asked for but never arrived, even if the tab was
+ * closed. Asking again under the same id returns the copy the server kept,
+ * instead of spending another Gemini request.
+ */
+const PENDING_KEY = 'abekyo.voiceover.pending-takes.v1';
+function pendingTakes(): Record<string, string> {
+  try { return JSON.parse(localStorage.getItem(PENDING_KEY) ?? '{}') as Record<string, string>; } catch { return {}; }
+}
+function setPending(name: string, takeId: string | null): void {
+  const takes = pendingTakes();
+  if (takeId) takes[name] = takeId; else delete takes[name];
+  try { localStorage.setItem(PENDING_KEY, JSON.stringify(takes)); } catch { /* only a safety net */ }
+}
+
+/**
+ * Waits for the next slot and retries short problems. Google may count a
+ * request that failed halfway, so those are repeated only once.
+ */
+export async function requestSpeech(request: SpeechRequest, onWait: (message: string) => void = () => {}, name = '') {
   let attempts = 0;
   let problems = 0;
+  let retry = name in pendingTakes();
+  const takeId = pendingTakes()[name] ?? crypto.randomUUID();
+  if (name) setPending(name, takeId);
   for (;;) {
     try {
-      const result = await requestOnce(request);
+      const result = await requestOnce(request, takeId, retry);
+      if (name) setPending(name, null);
+      void api('/api/speech/' + takeId, { method: 'DELETE' }).catch(() => {});
       return { ...result, attempts: attempts + 1 };
     } catch (error) {
       if (!(error instanceof ApiError)) throw error;
@@ -72,8 +95,10 @@ export async function requestSpeech(request: SpeechRequest, onWait: (message: st
         continue;
       }
       attempts++;
+      retry = true;
+      const allowed = error.code === 'TRANSIENT' || error.status === 500 ? 1 : 3;
       const temporary = ['RATE_LIMITED', 'TRANSIENT', 'OFFLINE'].includes(error.code) || error.status === 500;
-      if (!temporary || ++problems > 3 || pause > MAX_AUTOMATIC_WAIT_MS) {
+      if (!temporary || ++problems > allowed || pause > MAX_AUTOMATIC_WAIT_MS) {
         if (error.code !== 'DAILY_QUOTA' && error.code !== 'RATE_LIMITED') throw error;
         const ready = new Date(Date.now() + pause).toLocaleString(undefined, { weekday: 'short', hour: 'numeric', minute: '2-digit' });
         throw new ApiError(error.status, `${error.message} Try again after ${ready}.`, error.code, error.retryAfterMs);
@@ -138,7 +163,7 @@ export async function saveSession(session: SteadySession, onProgress: (fraction:
 }
 /** Asks Gemini for one part again and keeps the old take to go back to. */
 export async function redoPart(part: SteadyPart, onWait: (message: string) => void): Promise<SteadyPart> {
-  const { wav } = await requestSpeech(toRequest(part.chunk), onWait);
+  const { wav } = await requestSpeech(toRequest(part.chunk), onWait, 'redo:' + part.id);
   await saveChunk(part.id, wav);
   return { ...part, wav, measured: measure(wav), previous: { wav: part.wav, measured: part.measured } };
 }
@@ -148,6 +173,19 @@ export async function swapTake(part: SteadyPart): Promise<SteadyPart> {
   return { ...part, ...part.previous, previous: { wav: part.wav, measured: part.measured } };
 }
 export const forgetSession = (session: SteadySession) => dropChunks(session.parts.map(part => part.id));
+
+/** Makes only the first part. The full voiceover then reuses it. */
+export async function tryFirstPart(
+  input: Omit<GenerationInput, 'id' | 'onProgress'>, onWait: (message: string) => void,
+): Promise<{ url: string; seconds: number; reused: boolean }> {
+  const plan = makePlan(input.mode, parseVoiceoverScript(input.script), input.profiles, input.selectedProfileName);
+  const request = toRequest(plan.chunks[0]);
+  const id = await chunkId(plan.chunks[0].index, request);
+  const saved = await loadChunk(id);
+  const wav = saved ?? (await requestSpeech(request, onWait, id)).wav;
+  if (!saved) await saveChunk(id, wav);
+  return { url: URL.createObjectURL(new Blob([wav], { type: 'audio/wav' })), seconds: measure(wav).seconds, reused: saved !== null };
+}
 
 export async function generateVoiceover(input: GenerationInput): Promise<GenerationResult> {
   const parsed = parseVoiceoverScript(input.script);
@@ -174,7 +212,7 @@ export async function generateVoiceover(input: GenerationInput): Promise<Generat
         wavs.push(saved);
       } else {
         report('generating', chunk.index, `Gemini is generating audio chunk ${chunk.index} of ${total}…`);
-        const result = await requestSpeech(request, message => report('waiting', chunk.index, message));
+        const result = await requestSpeech(request, message => report('waiting', chunk.index, message), id);
         counts.providerAttempts += result.attempts;
         counts.audioBlocks += result.blocks;
         wavs.push(result.wav);
@@ -197,7 +235,7 @@ export async function generateVoiceover(input: GenerationInput): Promise<Generat
     report('saving', total, 'Saving to your online history…');
     let historyError = '';
 
-    if (input.mode === 'steady') {
+    if (input.mode !== 'classic') {
       const session: SteadySession = { parts, record, historyId: null };
       const joined = joinSession(session);
       session.historyId = findSaved(await signature(parts));

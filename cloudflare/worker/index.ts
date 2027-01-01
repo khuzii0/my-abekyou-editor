@@ -2,7 +2,7 @@ import { MAX_SETTING_LENGTH, SETTING_NAMES } from '../src/lib/limits';
 import {
   deletePassword, getSession, isSignedIn, requireSameOrigin, savePassword, signIn, signInWithPassword, signOut,
 } from './auth';
-import { deleteKey, getKey, saveKey, speak } from './gemini';
+import { deleteKey, forgetTake, getKey, saveKey, speak } from './gemini';
 import { deleteHistory, finishHistory, getAudio, getHistory, listHistory, putPart, startHistory } from './history';
 import { HttpError, json, readJson, UUID } from './http';
 
@@ -55,6 +55,8 @@ async function route(request: Request, env: Env, ctx: ExecutionContext): Promise
     if (action === 'finish' && method === 'POST') return finishHistory(id, new URL(request.url).searchParams.get('replaces'), env);
     if (part !== undefined && method === 'PUT') return putPart(id, Number(part), request, env);
   }
+  const take = /^\/api\/speech\/([0-9a-f-]{36})$/.exec(path);
+  if (take && UUID.test(take[1]) && method === 'DELETE') return forgetTake(take[1], env);
   const audio = /^\/api\/audio\/([0-9a-f-]{36})\.wav$/.exec(path);
   if (audio && method === 'GET') return getAudio(audio[1], request, env);
 

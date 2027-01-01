@@ -7,8 +7,10 @@ import {
  * classic: as few Gemini requests as possible, exactly like the desktop app.
  * steady:  short parts that end where a speaker would pause, so the voice has
  *          less room to change and one bad part can be made again.
+ * saver:   the same, with long parts. About two requests for ten minutes.
  */
-export type Mode = 'classic' | 'steady';
+export type Mode = 'classic' | 'saver' | 'steady';
+export const MODES: Mode[] = ['classic', 'saver', 'steady'];
 export interface SteadyProfile extends VoiceoverCharacterProfile { steadyStyle?: string }
 /** gapMs is the silence placed before the chunk; null joins as Gemini made it. */
 export type PlannedChunk = VoiceoverPlannedChunk & { gapMs: number | null };
@@ -16,8 +18,12 @@ export interface Plan {
   chunks: PlannedChunk[]; turnCount: number; totalEstimatedTokens: number; maxChunkEstimatedTokens: number;
 }
 
-/** Listeners report a change about every 1,900 characters, so stay well below. */
-export const STEADY_PART_CHARACTERS = 1_500;
+export const PART_CHARACTERS = {
+  /** Listeners report a change about every 1,900 characters, so stay well below. */
+  steady: 1_500,
+  /** About 9 minutes even for a very slow narrator, so under Gemini's 11. */
+  saver: 5_000,
+};
 const GAP = { sentence: 200, line: 350, paragraph: 550, speaker: 250 };
 const MAX_GAP_MS = 6_000;
 
@@ -76,7 +82,7 @@ function toAtoms(parsed: ParsedVoiceoverScript): { atoms: Atom[]; trailing: Voic
 }
 
 /** Fewest parts first, then the most natural cuts, then similar lengths. */
-function chooseCuts(atoms: Atom[]): number[] {
+function chooseCuts(atoms: Atom[], limit: number): number[] {
   const best = new Array<number>(atoms.length + 1).fill(Number.POSITIVE_INFINITY);
   const next = new Array<number>(atoms.length + 1).fill(atoms.length);
   best[atoms.length] = 0;
@@ -84,9 +90,9 @@ function chooseCuts(atoms: Atom[]): number[] {
     let size = 0;
     for (let end = start + 1; end <= atoms.length; end++) {
       size += atoms[end - 1].segment.text.length + 1;
-      if (size > STEADY_PART_CHARACTERS && end > start + 1) break;
+      if (size > limit && end > start + 1) break;
       const cut = end === atoms.length ? 0 : atoms[end].cutCost;
-      const unused = Math.max(0, 1 - size / STEADY_PART_CHARACTERS);
+      const unused = Math.max(0, 1 - size / limit);
       const cost = 1_000 + cut + 200 * unused * unused + best[end];
       if (cost < best[start]) { best[start] = cost; next[start] = end; }
     }
@@ -111,7 +117,7 @@ export function makePlan(mode: Mode, parsed: ParsedVoiceoverScript, profiles: St
   const { atoms, trailing } = toAtoms(parsed);
   // Lets the shared planner report a script without any speech.
   if (!atoms.length) planVoiceoverChunks(parsed, shortProfiles, selected, steadyStyle);
-  const starts = chooseCuts(atoms);
+  const starts = chooseCuts(atoms, PART_CHARACTERS[mode]);
   const chunks: PlannedChunk[] = [];
   let turnCount = 0;
   starts.forEach((start, part) => {

@@ -45,4 +45,5 @@ export function clearLocalCopies(): void {
   }
   localStorage.removeItem(DRAFT_KEY);
   localStorage.removeItem('abekyo.voiceover.steady-saved.v1');
+  localStorage.removeItem('abekyo.voiceover.pending-takes.v1');
 }
