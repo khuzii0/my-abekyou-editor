@@ -2,7 +2,7 @@ import { speechRequestFromDialogueTurns } from '../../lib/studio/gemini-voice';
 import { GEMINI_PREBUILT_VOICES, GEMINI_VOICE_MODELS, type GeminiVoiceModel } from '../../lib/studio/gemini-voice-constants';
 import { HttpError, json, readJson, UUID } from './http';
 import { readFailure, type Failure } from './keys/errors';
-import { leaseKey } from './keys/store';
+import { leaseKey, type Lease } from './keys/store';
 
 const ENDPOINT = 'https://generativelanguage.googleapis.com/v1beta/interactions';
 const HEARTBEAT_MS = 10_000;
@@ -97,7 +97,7 @@ async function relay(
     // A quota response cools the whole Google project. Try one key from each
     // other available project before returning a failure to the browser.
     for (let attempt = 0; attempt < 31; attempt++) {
-      let lease;
+      let lease: Lease;
       try {
         lease = await leaseKey(model, env, attemptedProjects);
       } catch (error) {
