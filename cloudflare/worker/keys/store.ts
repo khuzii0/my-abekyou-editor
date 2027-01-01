@@ -64,9 +64,12 @@ export async function listKeys(env: Env): Promise<Response> {
     env.DB.prepare('SELECT model, project_key, project_id, quota_kind, until, message, key_id FROM gemini_project_cooldowns WHERE until > ? ORDER BY until')
       .bind(now).all<ProjectCooldownRow>(),
   ]);
-  const cooldownByProject = new Map(pauses.results.map(item => [item.project_key, item]));
-  const selectable = rows.filter(row => row.status === 'active' && !cooldownByProject.has(projectOf(stateOf(row))));
-  const next = chooseKey(selectable.map(stateOf), now);
+  const cooldownByProject = new Map<string, ProjectCooldownRow>();
+  for (const item of pauses.results) {
+    const previous = cooldownByProject.get(item.project_key);
+    if (!previous || item.until > previous.until) cooldownByProject.set(item.project_key, item);
+  }
+  const next = chooseKey(rows.filter(row => row.status === 'active').map(stateOf), now);
   const inUse = typeof next === 'string' ? null : projectOf(next);
   return json({
     gapMs: requestGapMs(env),
@@ -82,7 +85,7 @@ export async function listKeys(env: Env): Promise<Response> {
       };
     }),
     pauses: pauses.results.map(item => ({
-      model: item.model, quotaKind: item.quota_kind, until: item.until, projectId: item.project_id,
+      model: item.model, quotaKind: item.quota_kind, until: item.until, projectId: item.project_id, projectKey: item.project_key,
       projectLabel: item.project_id || rows.find(row => projectOf(stateOf(row)) === item.project_key)?.label || 'Unnamed project',
     })),
   });
