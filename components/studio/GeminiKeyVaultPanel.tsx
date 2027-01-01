@@ -13,7 +13,6 @@ interface VaultKey {
   source?: 'vault' | 'environment';
   label: string;
   maskedKey: string;
-  projectId?: string;
   status: 'active' | 'cooldown' | 'invalid';
   cooldownUntil?: number;
   quotaCooldowns?: Record<string, QuotaCooldown>;
@@ -67,9 +66,6 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
   const [addOpen, setAddOpen] = useState(false);
   const [secret, setSecret] = useState('');
   const [label, setLabel] = useState('');
-  const [projectId, setProjectId] = useState('');
-  const [editingProjectIdKeyId, setEditingProjectIdKeyId] = useState<string | null>(null);
-  const [projectIdDraft, setProjectIdDraft] = useState('');
   const [busy, setBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState('');
@@ -134,16 +130,11 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
       if (method === 'POST') {
         setSecret('');
         setLabel('');
-        setProjectId('');
         setAddOpen(false);
       }
       if (method === 'PATCH' && data.action === 'rename') {
         setEditingLabelId(null);
         setLabelDraft('');
-      }
-      if (method === 'PATCH' && data.action === 'set-project') {
-        setEditingProjectIdKeyId(null);
-        setProjectIdDraft('');
       }
       setDeleteId(null);
       await load();
@@ -162,7 +153,7 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold text-white">Gemini API Keys (swap quota)</h2>
+            <h2 className="text-base font-semibold text-white">Gemini accounts</h2>
             <span className="rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 text-[10px] text-slate-300">
               {loading ? 'Loading…' : keys.length + ' connected'}
             </span>
@@ -171,9 +162,6 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
             {loading ? 'Checking account availability.' :
               readyCount + ' ready' + (cooldownCount ? ' · ' + cooldownCount + ' cooling down' : '') +
               (invalidCount ? ' · ' + invalidCount + ' disabled' : '')}
-          </p>
-          <p className="mt-1 text-[11px] text-slate-500">
-            Automatic failover rotates available keys. Set the same Google Project ID on keys from the same project so their quota cooldowns are shared.
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
@@ -185,12 +173,7 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
           <button type="button" aria-expanded={expanded} aria-controls="gemini-account-manager"
             onClick={() => {
               setExpanded(value => !value);
-              if (expanded) {
-                setAddOpen(false);
-                setEditingLabelId(null);
-                setEditingProjectIdKeyId(null);
-                setDeleteId(null);
-              }
+              if (expanded) { setAddOpen(false); setEditingLabelId(null); setDeleteId(null); }
             }}
             className="rounded-lg border border-indigo-400/30 bg-indigo-400/[0.06] px-3 py-2 text-xs font-semibold text-indigo-100 hover:bg-indigo-400/[0.12]">
             {expanded ? 'Close manager' : 'Manage accounts'}
@@ -216,7 +199,6 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
                   </span>
                 </div>
                 <p className="mt-1 font-mono text-[11px] text-slate-400">{item.maskedKey}</p>
-                {item.projectId && <p className="mt-1 truncate text-[10px] text-slate-500">Project: {item.projectId}</p>}
                 <p className="mt-1 text-[11px] text-slate-500">
                   {item.totalCalls} requests · {item.successfulCalls ?? 0} successful
                 </p>
@@ -244,7 +226,6 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
             <button type="button" disabled={busy} onClick={() => {
               setAddOpen(value => !value);
               setEditingLabelId(null);
-              setEditingProjectIdKeyId(null);
               setDeleteId(null);
             }} className="liquid-btn-primary px-3 py-2 text-xs">
               {addOpen ? 'Cancel' : '+ Add account'}
@@ -254,8 +235,8 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
           {addOpen && (
             <form onSubmit={event => {
               event.preventDefault();
-              void action('POST', { key: secret, label, projectId });
-            }} className="grid gap-3 rounded-xl border border-indigo-400/20 bg-indigo-400/[0.035] p-3 sm:grid-cols-[minmax(130px,0.7fr)_minmax(180px,1.2fr)_minmax(160px,1fr)_auto] sm:items-end">
+              void action('POST', { key: secret, label });
+            }} className="grid gap-3 rounded-xl border border-indigo-400/20 bg-indigo-400/[0.035] p-3 sm:grid-cols-[minmax(150px,0.8fr)_minmax(200px,1.2fr)_auto] sm:items-end">
               <label className="text-xs text-slate-300">Account name
                 <input aria-label="Gemini key label" value={label} maxLength={80}
                   onChange={event => setLabel(event.target.value)}
@@ -267,12 +248,6 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
                   autoComplete="new-password" spellCheck={false}
                   onChange={event => setSecret(event.target.value)}
                   placeholder="Paste API key" className="studio-step-input mt-2 block w-full p-3" />
-              </label>
-              <label className="text-xs text-slate-300">Google Project ID <span className="text-slate-500">(recommended)</span>
-                <input aria-label="Google Project ID" value={projectId} maxLength={120}
-                  onChange={event => setProjectId(event.target.value)}
-                  placeholder="Same ID for keys in one project" autoComplete="off" spellCheck={false}
-                  className="studio-step-input mt-2 block w-full p-3" />
               </label>
               <button type="submit" disabled={busy || !label.trim() || !secret.trim()}
                 className="liquid-btn-primary px-4 py-3 text-xs">Save account</button>
@@ -306,9 +281,6 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
                         </span>
                       </div>
                       <p className="mt-1 font-mono text-xs text-slate-400">{item.maskedKey}</p>
-                      <p className="mt-1 break-all text-[11px] text-slate-500">
-                        {item.projectId ? 'Google Project ID: ' + item.projectId : 'Google Project ID not set · this key is paced separately'}
-                      </p>
                       <p className="mt-1 text-xs text-slate-500">
                         {item.totalCalls} attempts · {item.successfulCalls ?? 0} successful ·
                         {' '}{item.rateLimitedCalls ?? 0} rate limited · {item.failedCalls ?? 0} other failures
@@ -333,28 +305,14 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
 
                     <div className="flex flex-wrap items-center gap-2">
                       {!isEnvironment && (
-                        <>
-                          <button type="button" disabled={busy}
-                            onClick={() => {
-                              setEditingLabelId(item.id);
-                              setLabelDraft(item.label);
-                              setEditingProjectIdKeyId(null);
-                              setAddOpen(false);
-                              setDeleteId(null);
-                            }}
-                            className="rounded-lg border border-white/15 px-3 py-2 text-xs text-slate-200">Rename</button>
-                          <button type="button" disabled={busy}
-                            onClick={() => {
-                              setEditingProjectIdKeyId(item.id);
-                              setProjectIdDraft(item.projectId ?? '');
-                              setEditingLabelId(null);
-                              setAddOpen(false);
-                              setDeleteId(null);
-                            }}
-                            className="rounded-lg border border-indigo-400/25 px-3 py-2 text-xs text-indigo-200">
-                            {item.projectId ? 'Edit Project ID' : 'Set Project ID'}
-                          </button>
-                        </>
+                        <button type="button" disabled={busy}
+                          onClick={() => {
+                            setEditingLabelId(item.id);
+                            setLabelDraft(item.label);
+                            setAddOpen(false);
+                            setDeleteId(null);
+                          }}
+                          className="rounded-lg border border-white/15 px-3 py-2 text-xs text-slate-200">Rename</button>
                       )}
                       {!isEnvironment && (status === 'invalid' ?
                         <button type="button" disabled={busy}
@@ -393,24 +351,6 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
                       }} className="rounded-lg border border-white/10 px-3 py-2 text-xs text-slate-400">Cancel</button>
                     </form>
                   )}
-                  {editingProjectIdKeyId === item.id && (
-                    <form onSubmit={event => {
-                      event.preventDefault();
-                      void action('PATCH', { id: item.id, action: 'set-project', projectId: projectIdDraft });
-                    }} className="mt-3 flex flex-wrap items-end gap-2 border-t border-white/5 pt-3">
-                      <label className="min-w-[220px] flex-1 text-xs text-slate-400">Google Project ID
-                        <input aria-label={'Google Project ID for ' + item.label} value={projectIdDraft} maxLength={120}
-                          onChange={event => setProjectIdDraft(event.target.value)}
-                          placeholder="Same ID for keys in one project" autoComplete="off" spellCheck={false}
-                          className="studio-step-input mt-1 block w-full px-3 py-2 text-xs" />
-                      </label>
-                      <button type="submit" disabled={busy}
-                        className="rounded-lg border border-indigo-400/30 px-3 py-2 text-xs text-indigo-200">Save Project ID</button>
-                      <button type="button" disabled={busy} onClick={() => {
-                        setEditingProjectIdKeyId(null); setProjectIdDraft('');
-                      }} className="rounded-lg border border-white/10 px-3 py-2 text-xs text-slate-400">Cancel</button>
-                    </form>
-                  )}
                   {isEnvironment && status === 'invalid' && <p className="mt-2 text-[11px] text-amber-200/80">
                     Correct GEMINI_API_KEY in .env.local and restart Abekyo. This environment key is read-only here.
                   </p>}
@@ -419,7 +359,7 @@ export function GeminiKeyVaultPanel({ onError }: { onError: (message: string) =>
             })}
           </div>
           <p className="text-[11px] leading-relaxed text-slate-500">
-            Abekyo automatically fails over to available Gemini keys. Keys with the same Google Project ID share project-level request pacing and quota cooldowns; assign the same ID to every key from that project. Keys without a Project ID are treated as separate groups. For the environment key, set GEMINI_PROJECT_ID. API secrets remain private in .studio-private/gemini_keys.json and are never returned to the browser. Environment-key usage counters reset when the server restarts.
+            Account names are for your reference; each distinct saved API key is paced separately and used as its own quota account. API secrets remain private in .studio-private/gemini_keys.json and are never returned to the browser. Environment-key usage counters reset when the server restarts.
           </p>
         </div>
       )}
