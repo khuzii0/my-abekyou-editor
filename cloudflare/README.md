@@ -28,15 +28,19 @@ Up to 30, in `worker/keys/`. Each file has one job:
 | `errors.ts` | Names the problem: per-minute, daily or unclear limit, rejected key, billing, restricted project, server error |
 | `policy.ts` | Decides what each problem leads to |
 
-A rejected key, or one that fails twice, is replaced by the next. A used-up quota pauses that voice model for the whole app until it resets, because Google's API terms (section 2(d)) do not allow getting around documented limits.
+A rejected key is disabled and the next available project is tried. After a per-minute or daily quota response, the affected **project and voice model** are put on cooldown. Every key with the same Project ID shares that cooldown; keys without a Project ID are treated as separate projects. The Worker then tries the next available project automatically. If all saved projects are cooling down, it returns the earliest retry time so the browser can resume the unfinished part later.
 
-The time between requests is `GEMINI_INTERVAL_MS` in `wrangler.jsonc`. The minimum is 20,500.
+Each Google project has its own request clock. The minimum time between requests to the same project is `GEMINI_INTERVAL_MS` in `wrangler.jsonc` (20,500 ms by default).
 
 ## Working on it
 
 ```bash
 npm ci
-npm run check   # types, build, then tests with a fake Google and a fake Gemini
+npm run check   # Worker and browser type checks, build, and tests with fake Google/Gemini responses
 ```
 
-Cloudflare runs these and deploys on every push to the connected branch. New files in `migrations/` are not applied automatically: run `npx wrangler d1 migrations apply DB --remote`.
+Cloudflare deploys on pushes to the connected production branch. D1 migrations are separate from the code deployment. After this update is deployed, apply the new migration once from this directory:
+
+```bash
+npx wrangler d1 migrations apply DB --remote
+```
