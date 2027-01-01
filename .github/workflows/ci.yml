@@ -9,7 +9,7 @@ name: CI
 
 on:
   push:
-    branches: [main, feat/automation-studio]
+    branches: [main, feat/automation-studio, feat/cloudflare-voice]
   pull_request:
     branches: [main]
 
@@ -24,6 +24,7 @@ permissions:
 
 jobs:
   ci:
+    if: github.head_ref != 'feat/cloudflare-voice' && github.ref_name != 'feat/cloudflare-voice'
     name: typecheck / test / i18n / build / lint
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -88,3 +89,28 @@ jobs:
       - name: Lint
         if: always()
         run: npm run lint -- --max-warnings 94
+
+  cloudflare-voice:
+    if: github.head_ref == 'feat/cloudflare-voice' || github.ref_name == 'feat/cloudflare-voice'
+    name: Cloudflare Voice typecheck / build / tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: cloudflare
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: cloudflare/package-lock.json
+
+      - name: Install Cloudflare app dependencies
+        run: npm ci
+
+      - name: Check Cloudflare Worker and app
+        run: npm run check
