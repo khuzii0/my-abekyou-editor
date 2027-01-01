@@ -205,6 +205,15 @@ describe('keys in the Worker', () => {
       expect((await list()).keys.find((item: any) => item.label === 'd').quotaUntil).toBeGreaterThan(Date.now());
     });
 
+  it('keeps quota cooldowns separate for each TTS model', async () => {
+    await add('a', 'project-one');
+    await add('b', 'project-two');
+    google({ a: DAILY });
+    expect(await ask(true, 'gemini-3.8-flash-tts')).toMatchObject({ code: 'OK', used: 'a,b' });
+    google({});
+    expect(await ask(true, 'gemini-3.8-flash-lite-tts')).toMatchObject({ code: 'OK', used: 'a' });
+  });
+
   it('tries each available project once, then reports the earliest project reset', async () => {
     await add('a', 'project-one'); await add('b', 'project-two');
     google({ a: DAILY, b: MINUTE });
@@ -223,6 +232,8 @@ describe('keys in the Worker', () => {
     await add('a'); await add('b');
     google({ a: [402, { message: 'Your Prepay credit balance is depleted.' }] });
     expect(await ask()).toMatchObject({ code: 'BILLING', used: 'a' });
+    await studio.db.prepare('UPDATE gemini_keys SET last_used_at = 0').run();
+    await freeSlot();
     google({ a: [403, { message: 'Your project has been denied access.' }] });
     expect(await ask()).toMatchObject({ code: 'RESTRICTED', used: 'a' });
     expect((await list()).keys.map((item: any) => item.status)).toEqual(['active', 'active']);
