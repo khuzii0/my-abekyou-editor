@@ -107,7 +107,15 @@ export async function editKey(id: string, request: Request, env: Env): Promise<R
   const body = await readJson(request, 4_000);
   const steps: D1PreparedStatement[] = [];
   if ('label' in body) steps.push(env.DB.prepare('UPDATE gemini_keys SET label = ? WHERE id = ?').bind(cleanLabel(body.label), id));
-  if ('projectId' in body) steps.push(env.DB.prepare('UPDATE gemini_keys SET project_id = ? WHERE id = ?').bind(cleanProject(body.projectId), id));
+  if ('projectId' in body) {
+    const projectId = cleanProject(body.projectId);
+    const projectKey = projectId ? 'project:' + projectId : 'key:' + id;
+    steps.push(
+      env.DB.prepare('UPDATE gemini_keys SET project_id = ? WHERE id = ?').bind(projectId, id),
+      env.DB.prepare('INSERT OR IGNORE INTO gemini_project_pace (project_key, last_request_at) SELECT ?, COALESCE(MAX(last_used_at), 0) FROM gemini_keys WHERE CASE WHEN project_id <> \'\' THEN \'project:\' || project_id ELSE \'key:\' || id END = ?')
+        .bind(projectKey, projectKey),
+    );
+  }
   if ('key' in body) {
     const key = cleanKey(body.key);
     await refuseDuplicate(env, key, id);
@@ -159,8 +167,8 @@ export interface Lease {
 }
 
 function nextProjectReadyAt(members: Row[], cooldown: ProjectCooldownRow | undefined, lastRequestAt: number, gap: number): number {
-  const earliestKeyReady = Math.min(...members.map(row => Math.max(row.rest_until, row.last_used_at ? row.last_used_at + gap : 0)));
-  return Math.max(cooldown?.until ?? 0, lastRequestAt ? lastRequestAt + gap : 0, earliestKeyReady);
+  const earliestRest = Math.min(...members.map(row => row.rest_until));
+  return Math.max(cooldown?.until ?? 0, lastRequestAt ? lastRequestAt + gap : 0, earliestRest);
 }
 
 /** Hands out a key from the next available project. Keys in one project share one quota and one pace. */
