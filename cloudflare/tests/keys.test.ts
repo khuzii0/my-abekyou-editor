@@ -139,12 +139,13 @@ describe('keys in the Worker', () => {
     expect((await list()).keys).toHaveLength(30);
   });
 
-  it('takes turns between keys in one project and can use another project independently', async () => {
+  it('takes turns within a project while keeping a separate project slot', async () => {
     await add('a', 'one'); await add('b', 'one'); await add('c', 'two');
     expect(await ask()).toMatchObject({ code: 'OK', used: 'a' });
-    expect(await ask()).toMatchObject({ code: 'OK', used: 'c' });
+    expect(await ask(false)).toMatchObject({ code: 'OK', used: 'c' });
+    expect(await ask(false)).toMatchObject({ code: 'SPACING', used: '' });
     await freeSlot();
-    expect(await ask()).toMatchObject({ code: 'OK', used: 'b' });
+    expect(await ask(false)).toMatchObject({ code: 'OK', used: 'b' });
   });
 
   it('keeps a separate request pace for each Google project', async () => {
